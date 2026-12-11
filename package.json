@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "vite --host",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview --host"
+    "preview": "vite preview --host",
+    "serve": "node server.mjs",
+    "start": "npm run build && node server.mjs"
   },
   "devDependencies": {
     "@types/telegram-web-app": "^10.1.0",
