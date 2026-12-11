@@ -12,7 +12,7 @@ primary_region = 'iad'
 [env]
   # Short name мини приложения из /newapp в BotFather (ссылка t.me/<бот>/<short_name>).
   # Если оставить пустым, кнопка в сообщении ведёт на главное мини приложение бота (t.me/<бот>?startapp).
-  APP_SHORT_NAME = ''
+  APP_SHORT_NAME = 'Worldapp'
 
 [http_service]
   internal_port = 8080
