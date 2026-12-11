@@ -1,17 +1,21 @@
-# Поменяй имя на своё уникальное (или пусть `fly launch` предложит).
-app = "purpuworld"
-primary_region = "ams"
+# fly.toml app configuration file generated for purpuworld on 2026-12-11T18:19:28Z
+#
+# See https://docs.fly.io/reference/configuration for information about how to use this file.
+#
+
+app = 'purpuworld'
+primary_region = 'iad'
 
 [build]
-  dockerfile = "Dockerfile"
+  dockerfile = 'Dockerfile'
 
 [http_service]
   internal_port = 8080
   force_https = true
-  auto_stop_machines = "stop"
+  auto_stop_machines = 'stop'
   auto_start_machines = true
   min_machines_running = 0
 
 [[vm]]
-  size = "shared-cpu-1x"
-  memory = "256mb"
+  size = 'shared-cpu-1x'
+  memory = '256mb'
