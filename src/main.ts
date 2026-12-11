@@ -136,6 +136,35 @@ function spawnFloatingHeart(from: HTMLElement): void {
   heart.addEventListener('animationend', () => heart.remove());
 }
 
+// Кнопка «Отправить в чат» (Bot API 8.0+): сервер готовит сообщение,
+// Telegram показывает окно выбора чата.
+function setupShare(): void {
+  const btn = document.getElementById('share') as HTMLButtonElement | null;
+  if (!btn || !tg || !insideTelegram || !tg.isVersionAtLeast('8.0')) return;
+  btn.hidden = false;
+
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    try {
+      const res = await fetch('/api/share', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ initData: tg.initData }),
+      });
+      if (!res.ok) throw new Error(String(res.status));
+      const { id }: { id: string } = await res.json();
+      tg.shareMessage(id, (sent) => {
+        if (sent) tg.HapticFeedback.notificationOccurred('success');
+      });
+    } catch {
+      tg.showAlert('Не получилось подготовить сообщение. Попробуй ещё раз чуть позже.');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+}
+
 setupTelegram();
 greet();
 setupHeart();
+setupShare();
