@@ -19,3 +19,9 @@ primary_region = 'iad'
 [[vm]]
   size = 'shared-cpu-1x'
   memory = '256mb'
+
+# Постоянный диск для счётчика сердечек. Том живёт в одном регионе
+# и подключается к одной машине, поэтому машина должна быть одна.
+[mounts]
+  source = 'hearts_data'
+  destination = '/data'
