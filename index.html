@@ -62,14 +62,20 @@
       <button class="cta" id="share" type="button">Отправить в чат</button>
       <p class="muted small">К сообщению прикрепится журнал новостей планеты — без самих ответов.</p>
       <h3 class="panel__sub">Журнал новостей</h3>
+      <label class="search">
+        <span aria-hidden="true">🔍</span>
+        <input id="news-q" type="search" inputmode="numeric" enterkeyhint="search" maxlength="4" autocomplete="off" placeholder="Номер сектора" aria-label="Поиск по номеру сектора" />
+      </label>
+      <div id="news-find"></div>
       <ul class="news" id="news"></ul>
     </section>
 
     <!-- Настройки -->
     <section class="panel glass" id="panel-settings" hidden>
+      <button type="button" class="sheet__close" id="settings-cancel" aria-label="Закрыть без изменений">×</button>
       <h2 class="panel__title">Мой стиль</h2>
       <div id="settings-body"></div>
-      <button type="button" class="ghost" id="settings-close">Готово</button>
+      <button type="button" class="cta cta--done" id="settings-close">Готово</button>
     </section>
 
     <nav class="tabs glass" role="tablist" aria-label="Разделы">

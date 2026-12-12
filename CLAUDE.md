@@ -7,7 +7,7 @@ Telegram Mini App для двоих (Пупу и Денко): 3D-планета 
 ## Стек и структура
 - Vite + TypeScript + Three.js; сервер `server.mjs` — Node без зависимостей; правила — `shared/game.mjs` (общие
   для сервера и тестов, клиент берёт оттуда только банк вопросов).
-- `src/planet/` — сцена; `src/main.ts` — UI; `src/fx.ts` — эффекты sakuga (`public/vendor/sakuga-core.js`
+- `src/planet/` — сцена (`controls.ts` — своё вращение «мячом», не OrbitControls); `src/main.ts` — UI; `src/fx.ts` — эффекты sakuga (`public/vendor/sakuga-core.js`
   грузится обычным `<script>`, не модулем; не переписывать ядро — менять палитру через `tint()`).
 
 ## Как проверять
@@ -15,7 +15,7 @@ Telegram Mini App для двоих (Пупу и Денко): 3D-планета 
 - `npm run build` — типы и сборка. Всё вместе: `npm run check`.
 - Глазами: `npm start`, открыть `http://localhost:8080/?hour=12` (день), `?hour=16.75` (закат), `?hour=23` (ночь);
   в ⚙ → «Отладка» выбрать Пупу/Денко/Гость. Вне Telegram в консоли есть `window.__pw.planet` (`flyTo(id)`,
-  `zoomBy(k)`). WebGL нужен: в облачной песочнице без GPU можно снять кадр headless-Chromium с
+  `zoomBy(k)`), `window.__pw.openSector(id)`. WebGL нужен: в облачной песочнице без GPU можно снять кадр headless-Chromium с
   `--use-angle=swiftshader` (медленно, но работает).
 - Обложка `public/share.jpg` (картинка в «Отправить в чат»): `npm start`, затем
   `web shot "http://localhost:8080/?hour=16.4&poster" --sizes 1280x720 --wait 3500` (или любой headless-Chromium

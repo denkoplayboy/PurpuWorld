@@ -32,7 +32,8 @@ export interface WorldView {
   players: Record<Player, { color: string; style: string; neutralLeft: number }>;
   sectors: SectorView[];
   usedBankIds: string[];
-  news: { at: number; text: string }[];
+  hiddenBankIds: string[];
+  news: { at: number; text: string; sector?: number }[];
 }
 
 export interface ActResult {
@@ -71,7 +72,7 @@ export async function fetchWorld(): Promise<WorldView> {
   return res.json();
 }
 
-export async function act(action: 'capture' | 'guess' | 'answer' | 'look', body: object): Promise<ActResult> {
+export async function act(action: 'capture' | 'guess' | 'answer' | 'edit' | 'look' | 'bank', body: object): Promise<ActResult> {
   let res: Response;
   try {
     res = await fetch(`/api/world/${action}`, { method: 'POST', headers: headers(), body: JSON.stringify(body) });

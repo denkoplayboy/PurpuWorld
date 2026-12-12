@@ -109,3 +109,18 @@ test('повреждённый world.json не затирается пустой
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('правка ответа и банк вопросов через сервер', async () => {
+  const r = await call('/api/world/capture', 222, { sector: 20, question: { bankId: 'q20' }, answer: 'Первый' });
+  assert.equal(r.status, 200);
+  const e = await call('/api/world/edit', 222, { sector: 20, answer: 'Второй' });
+  assert.equal(e.status, 200);
+  assert.equal(e.data.world.sectors[20].myAnswer, 'Второй');
+  assert.equal((await call('/api/world/edit', 111, { sector: 20, answer: 'чужой' })).status, 409);
+  assert.ok(!JSON.stringify((await call('/api/world', 111)).data).includes('Второй'));
+  const h = await call('/api/world/bank', 111, { bankId: 'q30', hidden: true });
+  assert.deepEqual(h.data.world.hiddenBankIds, ['q30']);
+  assert.equal((await call('/api/world/bank', 333, { bankId: 'q31' })).status, 403);
+  await call('/api/world/bank', 222, { bankId: 'q30', hidden: false });
+  assert.deepEqual((await call('/api/world', 111)).data.hiddenBankIds, []);
+});
