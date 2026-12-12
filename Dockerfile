@@ -11,6 +11,7 @@ FROM node:24-alpine
 WORKDIR /app
 ENV NODE_ENV=production PORT=8080 DATA_DIR=/data
 COPY server.mjs ./
+COPY shared ./shared
 COPY --from=build /app/dist ./dist
 EXPOSE 8080
 CMD ["node", "server.mjs"]

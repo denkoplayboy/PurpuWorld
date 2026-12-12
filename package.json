@@ -8,11 +8,17 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host",
     "serve": "node server.mjs",
-    "start": "npm run build && node server.mjs"
+    "start": "npm run build && node server.mjs",
+    "test": "node --test test/game.test.mjs test/server.test.mjs",
+    "check": "npm test && npm run build"
   },
   "devDependencies": {
     "@types/telegram-web-app": "^10.1.0",
+    "@types/three": "^0.187.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.2"
+  },
+  "dependencies": {
+    "three": "^0.187.0"
   }
 }

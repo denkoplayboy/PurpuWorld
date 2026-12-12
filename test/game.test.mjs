@@ -1,0 +1,173 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  createWorld, captureNeutral, guess, answerPending, viewFor, matches, normalize, parseAnswer,
+  NEUTRAL_LIMIT, LOCK_MS, BLOCK_MS, SECTOR_COUNT, GameError, reviveWorld, newsDigest, setLook, expireAwaiting,
+} from '../shared/game.mjs';
+import { BANK } from '../shared/questions.mjs';
+
+const T0 = 1_800_000_000_000;
+const code = (fn) => { try { fn(); } catch (e) { if (e instanceof GameError) return e.code; throw e; } return 'ok'; };
+
+test('нормализация: регистр, ё, пунктуация, пробелы', () => {
+  assert.equal(normalize('  Ёжик,  В ТУМАНЕ!! '), 'ежик в тумане');
+  assert.ok(matches('ЕЖИК в тумане', parseAnswer('Ёжик в тумане').variants));
+});
+
+test('одна опечатка прощается только для слов от 5 букв', () => {
+  assert.ok(matches('барселна', parseAnswer('Барселона').variants));
+  assert.ok(matches('бaрслеона'.replace('a', 'а'), parseAnswer('Барселона').variants)); // перестановка соседних
+  assert.ok(!matches('рот', parseAnswer('кот').variants));
+  assert.ok(!matches('барсе', parseAnswer('Барселона').variants));
+});
+
+test('варианты через «/»', () => {
+  const a = parseAnswer('кот / котик');
+  assert.deepEqual(a.variants, ['кот', 'котик']);
+  assert.ok(matches('Котик', a.variants));
+});
+
+test('полный цикл: захват → угадывание → ответ на тот же вопрос → новый вопрос', () => {
+  const w = createWorld();
+  captureNeutral(w, 'pupu', 0, { question: { bankId: BANK[0].id }, answer: 'Плов' }, T0);
+  assert.equal(w.sectors[0].owner, 'pupu');
+
+  // защита сутки
+  assert.equal(code(() => guess(w, 'denko', 0, 'плов', T0 + 1000)), 'locked');
+  const t1 = T0 + LOCK_MS;
+  const r = guess(w, 'denko', 0, 'ПЛОВ', t1);
+  assert.equal(r.correct, true);
+  assert.equal(r.need, 'same');
+  assert.equal(w.sectors[0].memories.length, 1);
+  assert.equal(w.sectors[0].memories[0].about, 'pupu');
+
+  // пока Денко не ответил, Пупу не может угадывать
+  assert.equal(code(() => guess(w, 'pupu', 0, 'x', t1 + LOCK_MS)), 'awaiting');
+  answerPending(w, 'denko', 0, { answer: 'Шаурма' }, t1);
+  assert.equal(w.sectors[0].q.bankId, BANK[0].id);
+
+  const t2 = t1 + LOCK_MS;
+  const r2 = guess(w, 'pupu', 0, 'шаурма', t2);
+  assert.equal(r2.need, 'new'); // Пупу уже отвечала на этот вопрос
+  assert.equal(w.sectors[0].q, null);
+  assert.equal(code(() => answerPending(w, 'pupu', 0, { question: { custom: 'Мой вопрос?', theme: 'dreams' }, answer: 'да' }, t2)), 'ok');
+  assert.equal(w.sectors[0].q.custom, true);
+  assert.deepEqual(Object.keys(w.sectors[0].answers), ['pupu']);
+});
+
+test('3 ошибки → пауза 24 часа, владелец видит варианты', () => {
+  const w = createWorld();
+  captureNeutral(w, 'denko', 5, { question: { bankId: BANK[1].id }, answer: 'песто' }, T0);
+  const t = T0 + LOCK_MS;
+  assert.equal(guess(w, 'pupu', 5, 'кетчуп', t).attemptsLeft, 2);
+  guess(w, 'pupu', 5, 'майонез', t);
+  const last = guess(w, 'pupu', 5, 'соевый', t);
+  assert.equal(last.attemptsLeft, 0);
+  assert.equal(last.blockedUntil, t + BLOCK_MS);
+  assert.equal(code(() => guess(w, 'pupu', 5, 'песто', t + 1)), 'blocked');
+  assert.deepEqual(viewFor(w, 'denko', t).sectors[5].theirWrong, ['кетчуп', 'майонез', 'соевый']);
+  // после паузы попытки снова есть
+  assert.equal(guess(w, 'pupu', 5, 'песто', t + BLOCK_MS).correct, true);
+});
+
+test('лимит нейтральных захватов — половина планеты', () => {
+  const w = createWorld();
+  for (let i = 0; i < NEUTRAL_LIMIT; i++) captureNeutral(w, 'pupu', i, { question: { custom: `в${i}?` }, answer: 'a' }, T0);
+  assert.equal(code(() => captureNeutral(w, 'pupu', NEUTRAL_LIMIT, { question: { custom: 'x?' }, answer: 'a' }, T0)), 'neutral_limit');
+  assert.equal(code(() => captureNeutral(w, 'denko', NEUTRAL_LIMIT, { question: { custom: 'x?' }, answer: 'a' }, T0)), 'ok');
+  assert.ok(NEUTRAL_LIMIT * 2 <= SECTOR_COUNT);
+});
+
+test('вопрос из банка нельзя занять дважды одновременно', () => {
+  const w = createWorld();
+  captureNeutral(w, 'pupu', 0, { question: { bankId: 'q1' }, answer: 'a' }, T0);
+  assert.equal(code(() => captureNeutral(w, 'denko', 1, { question: { bankId: 'q1' }, answer: 'b' }, T0)), 'question_used');
+});
+
+test('чужие ответы никогда не попадают в вид соперника и гостя', () => {
+  const w = createWorld();
+  captureNeutral(w, 'pupu', 0, { question: { bankId: 'q1' }, answer: 'СЕКРЕТ-ПУПУ' }, T0);
+  captureNeutral(w, 'denko', 1, { question: { bankId: 'q2' }, answer: 'СЕКРЕТ-ДЕНКО' }, T0);
+  const asDenko = JSON.stringify(viewFor(w, 'denko', T0));
+  const asGuest = JSON.stringify(viewFor(w, null, T0));
+  assert.ok(!asDenko.includes('СЕКРЕТ-ПУПУ'));
+  assert.ok(asDenko.includes('СЕКРЕТ-ДЕНКО'));
+  assert.ok(!asGuest.includes('СЕКРЕТ'));
+  assert.ok(!asGuest.includes(BANK[0].text));
+});
+
+test('нельзя угадывать в своём или нейтральном секторе', () => {
+  const w = createWorld();
+  captureNeutral(w, 'pupu', 0, { question: { bankId: 'q1' }, answer: 'a' }, T0);
+  assert.equal(code(() => guess(w, 'pupu', 0, 'a', T0 + LOCK_MS)), 'not_enemy');
+  assert.equal(code(() => guess(w, 'denko', 3, 'a', T0)), 'not_enemy');
+  assert.equal(code(() => guess(w, 'denko', 999, 'a', T0)), 'no_sector');
+});
+
+test('случайная игра сохраняет инварианты', () => {
+  let seed = 7;
+  const rnd = (n) => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) % n);
+  const w = createWorld();
+  let now = T0;
+  for (let step = 0; step < 4000; step++) {
+    now += rnd(3) * 3600_000;
+    const p = rnd(2) ? 'pupu' : 'denko';
+    const id = rnd(SECTOR_COUNT);
+    const s = w.sectors[id];
+    expireAwaiting(w, now);
+    try {
+      if (!s.owner) captureNeutral(w, p, id, { question: { custom: `q${step}?` }, answer: `a${rnd(3)}` }, now);
+      else if (s.awaiting && s.owner === p) answerPending(w, p, id, { question: { custom: `n${step}?` }, answer: `a${rnd(3)}` }, now);
+      else guess(w, p, id, `a${rnd(3)}`, now);
+    } catch (e) {
+      if (!(e instanceof GameError)) throw e;
+    }
+    for (const x of w.sectors) {
+      if (x.owner && !x.awaiting) assert.ok(x.answers[x.owner], 'у владельца без ожидания есть ответ');
+      if (!x.owner) assert.equal(x.awaiting, null, 'у нейтрального сектора нет ожидания');
+      if (x.awaiting) assert.ok(now < x.lockedUntil, 'ожидание не переживает защиту');
+    }
+    for (const pl of ['pupu', 'denko']) assert.ok(w.players[pl].neutralCaptures <= NEUTRAL_LIMIT);
+  }
+  // сохранение и загрузка не теряют данных
+  const back = reviveWorld(JSON.parse(JSON.stringify(w)));
+  assert.deepEqual(back, w);
+  assert.ok(newsDigest(w).length <= 1000);
+});
+
+test('настройки цвета и стиля проверяются', () => {
+  const w = createWorld();
+  assert.equal(code(() => setLook(w, 'pupu', { color: 'red' })), 'bad_color');
+  assert.equal(code(() => setLook(w, 'pupu', { style: 'nope' })), 'bad_style');
+  setLook(w, 'pupu', { color: '#FF00AA', style: 'dots' });
+  assert.equal(w.players.pupu.color, '#ff00aa');
+});
+
+test('не ответил за сутки после отвоевания — сектор снова нейтральный, воспоминание остаётся', () => {
+  const w = createWorld();
+  captureNeutral(w, 'pupu', 3, { question: { custom: 'Любимый цвет?' }, answer: 'синий' }, T0);
+  const t1 = T0 + LOCK_MS;
+  guess(w, 'denko', 3, 'синий', t1);
+  assert.equal(expireAwaiting(w, t1 + LOCK_MS - 1), false);
+  assert.equal(w.sectors[3].owner, 'denko');
+  assert.equal(expireAwaiting(w, t1 + LOCK_MS), true);
+  const s = w.sectors[3];
+  assert.equal(s.owner, null);
+  assert.equal(s.awaiting, null);
+  assert.equal(s.memories.length, 1);
+  assert.equal(code(() => captureNeutral(w, 'pupu', 3, { question: { custom: 'Ещё?' }, answer: 'да' }, t1 + LOCK_MS)), 'ok');
+  assert.ok(!JSON.stringify(newsDigest(w)).includes('синий'));
+});
+
+test('нестроковые поля и темы из прототипа отклоняются', () => {
+  const w = createWorld();
+  assert.equal(code(() => captureNeutral(w, 'pupu', 0, { question: { custom: { a: 1 } }, answer: 'x' }, T0)), 'bad_input');
+  assert.equal(code(() => captureNeutral(w, 'pupu', 0, { question: { custom: 'q?' }, answer: ['a', 'b'] }, T0)), 'bad_input');
+  for (const theme of ['constructor', 'toString', '__proto__']) {
+    const id = 1 + ['constructor', 'toString', '__proto__'].indexOf(theme);
+    captureNeutral(w, 'pupu', id, { question: { custom: `q${id}?`, theme }, answer: 'x' }, T0);
+    assert.equal(w.sectors[id].q.theme, 'misc');
+  }
+  captureNeutral(w, 'pupu', 9, { question: { custom: 'q?' }, answer: 'x' }, T0);
+  assert.equal(code(() => guess(w, 'denko', 9, 42, T0 + LOCK_MS)), 'bad_input');
+});
