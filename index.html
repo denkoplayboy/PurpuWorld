@@ -6,38 +6,78 @@
       name="viewport"
       content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
     />
-    <meta name="color-scheme" content="light dark" />
+    <meta name="color-scheme" content="dark" />
     <title>PurpuWorld</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <!-- Официальный SDK Telegram Mini Apps. Должен грузиться до наших скриптов. -->
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <!-- Ядро эффектов Sakuga VFX (MIT, public/vendor/sakuga-LICENSE.txt): обычный скрипт, не модуль. -->
+    <script src="/vendor/sakuga-core.js"></script>
     <script type="module" src="/src/main.ts"></script>
   </head>
   <body>
-    <main class="app">
-      <div class="orb" aria-hidden="true">
-        <span class="orb__planet">🪐</span>
-        <span class="orb__ring"></span>
+    <div class="sky" aria-hidden="true"></div>
+    <div id="scene" class="scene"></div>
+
+    <header class="top">
+      <div class="glass chip score" id="score" aria-live="polite"></div>
+      <div class="glass seg" role="tablist" aria-label="Вид планеты" id="modes">
+        <button type="button" role="tab" data-mode="sectors" aria-selected="true">Сектора</button>
+        <button type="button" role="tab" data-mode="clean" aria-selected="false">Планета</button>
       </div>
+      <button type="button" class="glass icon-btn" id="open-settings" aria-label="Настройки">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M19.4 13a7.9 7.9 0 0 0 0-2l2-1.6-2-3.4-2.4 1a7.6 7.6 0 0 0-1.7-1L15 3.5h-4l-.4 2.5a7.6 7.6 0 0 0-1.7 1l-2.4-1-2 3.4L6.6 11a7.9 7.9 0 0 0 0 2l-2 1.6 2 3.4 2.4-1a7.6 7.6 0 0 0 1.7 1l.4 2.5h4l.4-2.5a7.6 7.6 0 0 0 1.7-1l2.4 1 2-3.4Z"/></svg>
+      </button>
+    </header>
 
-      <h1 class="title">PurpuWorld</h1>
-      <p class="greeting" id="greeting">Привет!</p>
+    <div class="zoom">
+      <button type="button" class="glass icon-btn" id="zoom-in" aria-label="Приблизить">+</button>
+      <button type="button" class="glass icon-btn" id="zoom-out" aria-label="Отдалить">−</button>
+    </div>
 
-      <section class="card">
-        <div class="card__badge">🛠 Ведутся работы</div>
-        <p class="card__text">
-          Приложение в разработке.<br />
-          Загляни чуть позже 💜
-        </p>
-        <div class="progress" aria-label="Прогресс работ">
-          <div class="progress__bar"></div>
-        </div>
-      </section>
+    <p class="hint glass" id="hint" hidden></p>
 
+    <!-- Нижний лист: действия с выбранным сектором -->
+    <section class="sheet glass" id="sheet" hidden aria-live="polite">
+      <button type="button" class="sheet__close" id="sheet-close" aria-label="Закрыть">×</button>
+      <div id="sheet-body"></div>
+    </section>
+
+    <!-- Вкладка «Альбом» -->
+    <section class="panel glass" id="panel-album" hidden>
+      <h2 class="panel__title">Альбом воспоминаний</h2>
+      <div class="filters" id="album-filter" role="group" aria-label="Чьи воспоминания">
+        <button type="button" class="pill is-on" data-f="all">Все</button>
+        <button type="button" class="pill" data-f="pupu">О Пупу</button>
+        <button type="button" class="pill" data-f="denko">О Денко</button>
+      </div>
+      <ul class="album" id="album"></ul>
+    </section>
+
+    <!-- Вкладка «Сердечки» -->
+    <section class="panel glass" id="panel-hearts" hidden>
+      <h2 class="panel__title">Сердечки</h2>
       <button class="heart" id="heart" type="button" aria-label="Отправить сердечко">💜</button>
       <p class="counter" id="counter"></p>
+      <button class="cta" id="share" type="button">Отправить в чат</button>
+      <p class="muted small">К сообщению прикрепится журнал новостей планеты — без самих ответов.</p>
+      <h3 class="panel__sub">Журнал новостей</h3>
+      <ul class="news" id="news"></ul>
+    </section>
 
-      <button class="share" id="share" type="button" hidden>Отправить в чат</button>
-    </main>
+    <!-- Настройки -->
+    <section class="panel glass" id="panel-settings" hidden>
+      <h2 class="panel__title">Мой стиль</h2>
+      <div id="settings-body"></div>
+      <button type="button" class="ghost" id="settings-close">Готово</button>
+    </section>
+
+    <nav class="tabs glass" role="tablist" aria-label="Разделы">
+      <button type="button" role="tab" data-tab="world" aria-selected="true"><span aria-hidden="true">🪐</span>Мир</button>
+      <button type="button" role="tab" data-tab="album" aria-selected="false"><span aria-hidden="true">📖</span>Альбом</button>
+      <button type="button" role="tab" data-tab="hearts" aria-selected="false"><span aria-hidden="true">💜</span>Сердечки</button>
+    </nav>
+
+    <div class="toast glass" id="toast" role="status" hidden></div>
   </body>
 </html>
