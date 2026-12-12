@@ -13,6 +13,11 @@
 
   --safe-top: calc(var(--tg-safe-area-inset-top, env(safe-area-inset-top, 0px)) + var(--tg-content-safe-area-inset-top, 0px));
   --safe-bottom: calc(var(--tg-safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)) + var(--tg-content-safe-area-inset-bottom, 0px));
+  /* вырез и закруглённые углы в горизонтальной ориентации */
+  --safe-left: calc(var(--tg-safe-area-inset-left, env(safe-area-inset-left, 0px)) + var(--tg-content-safe-area-inset-left, 0px));
+  --safe-right: calc(var(--tg-safe-area-inset-right, env(safe-area-inset-right, 0px)) + var(--tg-content-safe-area-inset-right, 0px));
+  --edge-l: calc(10px + var(--safe-left));
+  --edge-r: calc(10px + var(--safe-right));
 
   color-scheme: dark;
   font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, system-ui, sans-serif;
@@ -27,11 +32,18 @@ html,
 body {
   margin: 0;
   height: 100%;
+  width: 100%;
   overflow: hidden;
   background: #120b2a;
   -webkit-tap-highlight-color: transparent;
   overscroll-behavior: none;
   touch-action: none;
+}
+
+/* Страница не прокручивается совсем: на iOS клавиатура иначе сдвигает весь интерфейс и не возвращает его. */
+body {
+  position: fixed;
+  inset: 0;
 }
 
 button,
@@ -70,7 +82,10 @@ button {
 
 .scene {
   position: fixed;
-  inset: 0;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 100%; /* main.ts держит высоту, пока открыта клавиатура */
 }
 
 .scene canvas {
@@ -109,10 +124,10 @@ button {
 .top {
   position: fixed;
   top: calc(10px + var(--safe-top));
-  left: 12px;
-  right: 12px;
+  left: calc(2px + var(--edge-l));
+  right: calc(2px + var(--edge-r));
   display: grid;
-  grid-template-columns: 1fr auto auto;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   gap: 8px;
   align-items: center;
   z-index: 5;
@@ -133,6 +148,9 @@ button {
   font-size: 14px;
   justify-self: start;
   white-space: nowrap;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .chip b {
@@ -199,7 +217,7 @@ button {
 
 .zoom {
   position: fixed;
-  right: 12px;
+  right: calc(2px + var(--edge-r));
   top: calc(50% - 44px);
   display: grid;
   gap: 8px;
@@ -235,6 +253,7 @@ body:not([data-tab='world']) .zoom {
   padding: 5px;
   border-radius: 999px;
   z-index: 6;
+  max-width: calc(100% - 20px - var(--safe-left) - var(--safe-right));
 }
 
 .tabs button {
@@ -244,6 +263,7 @@ body:not([data-tab='world']) .zoom {
   justify-items: center;
   gap: 1px;
   min-width: 78px;
+  flex: 1 1 0;
   padding: 6px 10px;
   border-radius: 999px;
   font-size: 11px;
@@ -266,8 +286,8 @@ body:not([data-tab='world']) .zoom {
 .sheet,
 .panel {
   position: fixed;
-  left: 10px;
-  right: 10px;
+  left: var(--edge-l);
+  right: var(--edge-r);
   bottom: calc(78px + var(--safe-bottom));
   max-width: 520px;
   margin: 0 auto;
@@ -465,6 +485,66 @@ p {
   margin-top: 10px;
 }
 
+.ghost--sm {
+  margin: 0;
+  padding: 6px 11px;
+  font-size: 13px;
+  flex: none;
+}
+
+/* Удаление — не главное действие: приглушённо-розовое, чтобы не нажать случайно вместо «Другой вопрос». */
+.ghost--danger {
+  color: #ffc4d6;
+  background: rgba(244, 63, 94, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), inset 0 0 0 1px rgba(244, 63, 94, 0.3);
+}
+
+.cta--inline {
+  width: auto;
+  margin: 10px 0 0;
+  padding: 10px 20px;
+  font-size: 15px;
+}
+
+.cta--wide {
+  width: 100%;
+}
+
+/* «Готово» в настройках — главная кнопка панели: стеклянная пилюля с цветом игрока и бликом. */
+.cta--done {
+  margin-top: 18px;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0) 55%),
+    linear-gradient(135deg, var(--cta-a), var(--cta-b));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    inset 0 -2px 6px rgba(90, 30, 160, 0.25),
+    0 10px 28px rgba(192, 132, 252, 0.55);
+  letter-spacing: 0.01em;
+}
+
+.row--end {
+  justify-content: flex-end;
+  align-items: center;
+}
+
+.row--end .ghost {
+  margin-top: 10px;
+}
+
+.my-answer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.my-answer b {
+  overflow-wrap: anywhere;
+}
+
 .pill.is-on {
   background: rgba(255, 255, 255, 0.88);
   color: #24124d;
@@ -623,10 +703,70 @@ p {
 }
 
 .news li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   padding: 9px 12px;
   border-radius: 12px;
   background: rgba(255, 255, 255, 0.07);
   line-height: 1.4;
+}
+
+.news li > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.news li.empty {
+  display: block;
+  background: none;
+}
+
+.goto {
+  flex: none;
+  border: 0;
+  padding: 6px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  background: rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+}
+
+.search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: rgba(10, 4, 30, 0.35);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.35), inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+}
+
+.search:focus-within {
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.35), inset 0 0 0 2px rgba(255, 255, 255, 0.6);
+}
+
+.search input {
+  flex: 1;
+  min-width: 0;
+  padding: 11px 0;
+  border: 0;
+  background: none;
+  outline: none;
+  font-size: 16px; /* меньше 16px — iOS приближает страницу при фокусе */
+}
+
+#news-find {
+  text-align: left;
+}
+
+#news-find .cta {
+  margin: 0 0 4px;
 }
 
 .news time {
@@ -680,6 +820,73 @@ p {
   cursor: pointer;
 }
 
+/* Образец: шестиугольник-сектор в выбранном цвете и стиле — как он будет выглядеть на планете. */
+.look-preview {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 8px 0 4px;
+  padding: 12px 14px;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25);
+}
+
+.look-preview > span:last-child {
+  display: grid;
+  gap: 2px;
+}
+
+.look-preview__hex {
+  flex: none;
+  width: 54px;
+  height: 48px;
+  clip-path: polygon(25% 0, 75% 0, 100% 50%, 75% 100%, 25% 100%, 0 50%);
+  background: radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--c) 35%, #fff), var(--c) 55%, color-mix(in srgb, var(--c) 60%, #000));
+  filter: drop-shadow(0 0 10px var(--c));
+  transition: background 0.2s;
+}
+
+.look-preview[data-style='crystal'] .look-preview__hex {
+  background:
+    linear-gradient(120deg, rgba(255, 255, 255, 0.55) 0 22%, transparent 22% 48%, rgba(255, 255, 255, 0.25) 48% 60%, transparent 60%),
+    linear-gradient(60deg, color-mix(in srgb, var(--c) 55%, #000), var(--c) 50%, color-mix(in srgb, var(--c) 45%, #fff));
+}
+
+.look-preview[data-style='stripes'] .look-preview__hex {
+  background: repeating-linear-gradient(135deg, var(--c) 0 6px, color-mix(in srgb, var(--c) 40%, #1a0e3e) 6px 11px);
+}
+
+.look-preview[data-style='dots'] .look-preview__hex {
+  background:
+    radial-gradient(circle, var(--c) 0 2.6px, transparent 3px) 0 0 / 9px 9px,
+    color-mix(in srgb, var(--c) 30%, #1a0e3e);
+}
+
+.hidden-q {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.hidden-q li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px 8px 12px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.07);
+  font-size: 14px;
+  line-height: 1.35;
+}
+
+.hidden-q li span {
+  flex: 1;
+  min-width: 0;
+}
+
 .toast {
   position: fixed;
   left: 50%;
@@ -725,15 +932,36 @@ p {
   }
 }
 
-@media (max-width: 380px) {
+/* Подпись «Пупу · Денко» в счёте помещается только на широком экране — иначе счёт залезал под переключатель. */
+@media (max-width: 460px) {
   .chip .vs {
     display: none;
+  }
+}
+
+@media (max-width: 380px) {
+  .chip {
+    padding: 0 10px;
+    gap: 5px;
   }
   .seg button {
     padding: 0 9px;
   }
   .tabs button {
-    min-width: 70px;
+    min-width: 64px;
+    padding: 6px 6px;
+  }
+}
+
+@media (max-width: 330px) {
+  .seg button {
+    padding: 0 7px;
+    font-size: 12px;
+  }
+  .sheet,
+  .panel {
+    padding-left: 14px;
+    padding-right: 14px;
   }
 }
 

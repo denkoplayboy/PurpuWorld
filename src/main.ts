@@ -25,12 +25,17 @@ let albumFilter: 'all' | Player = 'all';
 // Черновик вопроса для захвата: из банка или свой.
 let draft: { kind: 'bank'; id: string } | { kind: 'custom'; text: string; theme: string } | null = null;
 let draftSector = -1;
+// Сектор, в котором сейчас правят свой ответ (-1 — нигде).
+let editing = -1;
+// Черновик стиля в настройках: карта меняется только по «Готово», а не пока крутишь палитру.
+let lookDraft: { color: string; style: string } | null = null;
 let busy = false;
 // Вне Telegram время можно задать в адресе (?hour=16.75) или в настройках — для отладки дня и ночи.
 const hourParam = new URLSearchParams(location.search).get("hour");
 let hourOverride: number | null = !insideTelegram && hourParam !== null && !Number.isNaN(Number(hourParam)) ? Number(hourParam) : null;
 
 const planet = new PlanetView($('scene'));
+const SECTORS = planet.cells.length;
 
 // ───────── Telegram ─────────
 function setupTelegram(): void {
@@ -50,6 +55,40 @@ const haptic = (k: 'success' | 'error' | 'light') => {
   if (k === 'light') tg.HapticFeedback.impactOccurred('light');
   else tg.HapticFeedback.notificationOccurred(k);
 };
+
+// ───────── сцена не прыгает от клавиатуры ─────────
+const isTyping = () => {
+  const a = document.activeElement as HTMLInputElement | null;
+  return Boolean(a && (a.tagName === 'TEXTAREA' || (a.tagName === 'INPUT' && !['range', 'color', 'button'].includes(a.type))));
+};
+/**
+ * Клавиатура телефона уменьшает окно: раньше вместе с ним сжималась сцена, и планета прыгала вверх-вниз,
+ * а на iOS страница ещё и прокручивалась. Высоту сцены держим, пока открыта клавиатура, и после неё
+ * возвращаем прокрутку на место — планета остаётся в центре всего экрана.
+ */
+function setupStage(): void {
+  const scene = $('scene');
+  let w = innerWidth;
+  let h = innerHeight;
+  const apply = () => {
+    const nw = innerWidth;
+    const nh = innerHeight;
+    if (nw === w && nh < h && isTyping()) return;
+    w = nw;
+    h = nh;
+    scene.style.height = `${h}px`;
+  };
+  apply();
+  addEventListener('resize', apply);
+  tg?.onEvent('viewportChanged', apply);
+  document.addEventListener('focusout', () =>
+    setTimeout(() => {
+      if (isTyping()) return;
+      if (scrollX || scrollY) scrollTo(0, 0);
+      apply();
+    }, 120),
+  );
+}
 
 // ───────── время суток ─────────
 function updateSky(): void {
@@ -129,22 +168,58 @@ function maybePromptPending(): void {
 
 // ───────── нижний лист ─────────
 function openSector(id: number): void {
+  if (selected !== id) editing = -1;
   selected = id;
   planet.select(id);
-  planet.flyTo(id);
   if (draftSector !== id) {
     draft = null;
     draftSector = id;
   }
   $('sheet').hidden = false;
   renderSheet();
+  centerOn(id);
   haptic('light');
 }
 
 function closeSheet(): void {
   $('sheet').hidden = true;
   selected = -1;
+  editing = -1;
   planet.select(-1);
+}
+
+/**
+ * Вертикаль, на которую ставим выбранный сектор: середина места между верхней панелью и листом
+ * (−1 низ экрана, 1 верх). Если лист не перекрывает середину экрана — ровно центр экрана.
+ */
+function focusY(): number {
+  const H = $('scene').clientHeight || innerHeight;
+  const top = $('score').getBoundingClientRect().bottom + 8;
+  const sheet = $('sheet');
+  const bottom = sheet.hidden ? H : Math.min(H, sheet.getBoundingClientRect().top - 8);
+  const mid = bottom > H / 2 + 40 ? H / 2 : (top + bottom) / 2;
+  return 1 - (2 * mid) / H;
+}
+
+/** Повернуть планету к сектору, когда лист уже нарисован и его высота известна. */
+function centerOn(id: number): void {
+  requestAnimationFrame(() => {
+    if (selected === id) planet.flyTo(id, focusY());
+  });
+}
+
+/**
+ * Лист перерисовался (ход, обновление мира). Планету при этом не двигаем — иначе после захвата она
+ * «уезжала». Поправляем, только если подросший лист закрыл выбранный сектор, а человек не крутил планету сам.
+ */
+function keepCentered(): void {
+  const id = selected;
+  if (id < 0 || planet.focused !== id || $('sheet').hidden) return;
+  requestAnimationFrame(() => {
+    if (selected !== id || planet.flying) return;
+    const p = planet.screenOf(id);
+    if (!p || p.y > $('sheet').getBoundingClientRect().top - 24) planet.flyTo(id, focusY());
+  });
 }
 
 function questionText(text: string, about: Player | null): string {
@@ -157,7 +232,7 @@ function themeChip(theme: string): string {
 }
 
 function pickBank(): void {
-  const used = new Set(world?.usedBankIds ?? []);
+  const used = new Set([...(world?.usedBankIds ?? []), ...(world?.hiddenBankIds ?? [])]);
   const free = BANK.filter((q) => !used.has(q.id) && !(draft?.kind === 'bank' && draft.id === q.id));
   const pool = free.length ? free : BANK.filter((q) => !used.has(q.id));
   const q = pool[Math.floor(Math.random() * pool.length)];
@@ -175,6 +250,7 @@ function questionPicker(me: Player): string {
         <div class="row">
           <button type="button" class="ghost" data-act="reroll">🎲 Другой вопрос</button>
           <button type="button" class="ghost" data-act="custom">✏️ Свой вопрос</button>
+          <button type="button" class="ghost ghost--danger" data-act="hide-q" aria-label="Убрать этот вопрос из банка">🗑 Убрать из банка</button>
         </div>
       </div>`;
   }
@@ -191,8 +267,8 @@ function questionPicker(me: Player): string {
     </div>`;
 }
 
-const answerField = (label: string, id = 'answer') => `<label class="field"><span>${label}</span>
-  <input id="${id}" maxlength="80" autocomplete="off" enterkeyhint="done" placeholder="Коротко: 1–3 слова" />
+const answerField = (label: string, id = 'answer', value = '') => `<label class="field"><span>${label}</span>
+  <input id="${id}" maxlength="80" autocomplete="off" enterkeyhint="done" placeholder="Коротко: 1–3 слова" value="${esc(value)}" />
   <small class="muted">Регистр не важен. Несколько верных вариантов — через «/»: кот / котик</small></label>`;
 
 function memoriesList(s: SectorView): string {
@@ -242,7 +318,17 @@ function renderSheet(): void {
       html += questionPicker(me) + answerField('Твой ответ о себе');
       html += `<button type="button" class="cta" data-act="answer">Спрятать факт</button>`;
     } else {
-      html += s.q ? `<div class="qcard">${themeChip(s.q.theme)}<p class="qcard__text">${esc(questionText(s.q.text, me))}</p><p>Твой ответ: <b>${esc(s.myAnswer)}</b></p></div>` : '';
+      if (s.q && editing === s.id) {
+        html += `<div class="qcard">${themeChip(s.q.theme)}<p class="qcard__text">${esc(questionText(s.q.text, me))}</p>
+          ${answerField('Новый ответ', 'answer', s.myAnswer ?? '')}
+          <p class="muted small">Если ответ поменяется, у ${NAME[rival]} попытки в этом секторе начнутся заново, а в журнале появится запись — без самого ответа.</p>
+          <div class="row row--end"><button type="button" class="ghost" data-act="edit-cancel">Отмена</button>
+          <button type="button" class="cta cta--inline" data-act="edit">Сохранить</button></div></div>`;
+      } else if (s.q) {
+        html += `<div class="qcard">${themeChip(s.q.theme)}<p class="qcard__text">${esc(questionText(s.q.text, me))}</p>
+          <div class="my-answer"><span>Твой ответ: <b>${esc(s.myAnswer)}</b></span>
+          <button type="button" class="ghost ghost--sm" data-act="edit-open" aria-label="Изменить свой ответ">✏️ Изменить</button></div></div>`;
+      }
       html += isLocked(s) ? `<p class="lock">🛡 Под защитой ещё ${timeLeft(s.lockedUntil)}</p>` : `<p class="muted">Защита кончилась: ${NAME[rival]} может пробовать угадать.</p>`;
       if (s.theirWrong?.length) {
         html += `<p class="muted small">${NAME[rival]} ${fem('пробовал', rival)}: ${s.theirWrong.map((w) => `<span class="tag">${esc(w)}</span>`).join(' ')}</p>`;
@@ -274,6 +360,7 @@ function renderSheet(): void {
   body.querySelector<HTMLInputElement>('#answer, #guess')?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') body.querySelector<HTMLButtonElement>('.cta')?.click();
   });
+  keepCentered();
 }
 
 function readDraftQuestion(): object | undefined {
@@ -283,7 +370,7 @@ function readDraftQuestion(): object | undefined {
   return { custom: text, theme: draft.theme };
 }
 
-async function doAction(kind: 'capture' | 'answer' | 'guess', btn: HTMLButtonElement): Promise<void> {
+async function doAction(kind: 'capture' | 'answer' | 'guess' | 'edit', btn: HTMLButtonElement): Promise<void> {
   if (!world?.me || busy) return;
   const me = world.me;
   const sectorId = selected;
@@ -296,7 +383,7 @@ async function doAction(kind: 'capture' | 'answer' | 'guess', btn: HTMLButtonEle
     body.answer = val('answer');
     if (!body.answer) return toast('Напиши ответ о себе');
     const s = world.sectors[sectorId];
-    if (kind === 'capture' || s.awaiting === 'new') {
+    if (kind === 'capture' || (kind === 'answer' && s.awaiting === 'new')) {
       body.question = readDraftQuestion();
       if (draft?.kind === 'custom' && !(body.question as { custom: string }).custom.trim()) return toast('Напиши свой вопрос');
     }
@@ -309,8 +396,12 @@ async function doAction(kind: 'capture' | 'answer' | 'guess', btn: HTMLButtonEle
     const color = res.world.players[me].color;
     busy = false;
     draft = null;
+    if (kind === 'edit') editing = -1;
     applyWorld(res.world);
-    if (kind === 'capture') {
+    if (kind === 'edit') {
+      haptic('success');
+      toast('Ответ изменён');
+    } else if (kind === 'capture') {
       if (at) fx.captured(at.x, at.y, color);
       haptic('success');
       toast('Сектор твой! Защита — 24 часа.');
@@ -361,8 +452,43 @@ function setupSheet(): void {
     if (a === 'reroll') return keepAnswer(() => (pickBank(), renderSheet()));
     if (a === 'custom') return keepAnswer(() => ((draft = { kind: 'custom', text: '', theme: 'misc' }), renderSheet()));
     if (a === 'bank') return keepAnswer(() => (pickBank(), renderSheet()));
-    if (a === 'capture' || a === 'answer' || a === 'guess') void doAction(a, actBtn);
+    if (a === 'edit-open') {
+      editing = selected;
+      renderSheet();
+      const input = document.getElementById('answer') as HTMLInputElement | null;
+      input?.focus();
+      input?.select();
+      return;
+    }
+    if (a === 'edit-cancel') {
+      editing = -1;
+      return renderSheet();
+    }
+    if (a === 'hide-q') return void hideDraftQuestion();
+    if (a === 'capture' || a === 'answer' || a === 'guess' || a === 'edit') void doAction(a, actBtn);
   });
+}
+
+function confirmAsk(text: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (insideTelegram && tg?.isVersionAtLeast('6.2')) tg.showConfirm(text, (ok) => resolve(ok));
+    else resolve(window.confirm(text));
+  });
+}
+
+/** Убрать вопрос из общего банка: он пропадёт у обоих, вернуть можно в настройках. */
+async function hideDraftQuestion(): Promise<void> {
+  if (draft?.kind !== 'bank' || !world?.me || busy) return;
+  const id = draft.id;
+  const q = BANK.find((x) => x.id === id);
+  if (!q || !(await confirmAsk(`Убрать вопрос «${questionText(q.text, world.me)}» из банка? Он пропадёт у вас обоих. Вернуть можно в настройках ⚙.`))) return;
+  try {
+    applyWorld((await act('bank', { bankId: id, hidden: true })).world);
+    keepAnswer(() => (pickBank(), renderSheet()));
+    toast('Вопрос убран из банка');
+  } catch (e) {
+    toast(e instanceof ApiError ? e.message : 'Не получилось');
+  }
 }
 
 // Пока человек печатает, лист не трогаем; иначе перерисовываем, сохранив набранное.
@@ -395,8 +521,8 @@ function openMemory(id: string): void {
     return;
   }
   selected = m.sector;
+  editing = -1;
   planet.select(m.sector);
-  planet.flyTo(m.sector);
   const t = THEMES[m.theme as keyof typeof THEMES] ?? THEMES.misc;
   const date = new Date(m.at).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
   $('sheet').hidden = false;
@@ -410,6 +536,7 @@ function openMemory(id: string): void {
     </div>`;
   $('sheet-body').querySelector('[data-act="back"]')?.addEventListener('click', () => renderSheet(), { once: true });
   setTab('world');
+  centerOn(m.sector);
 }
 
 function renderAlbum(): void {
@@ -437,16 +564,59 @@ function renderAlbum(): void {
     : `<li class="empty">Пока пусто. Угаданный факт превращается в постройку на планете — и попадает сюда.</li>`;
 }
 
+/** Номер сектора из строки поиска: «12», «№12», « 12 » → 11; пусто — null; не сектор — NaN. */
+function parseSectorQuery(q: string): number | null {
+  const t = q.replace(/[№#\s]/g, '');
+  if (!t) return null;
+  const n = Number(t);
+  return Number.isInteger(n) && n >= 1 && n <= SECTORS ? n - 1 : NaN;
+}
+
 function renderNews(): void {
   const el = $('news');
+  const find = $('news-find');
+  const search = $<HTMLInputElement>('news-q');
+  search.closest('label')!.hidden = !world?.me;
   if (!world?.me) {
+    find.innerHTML = '';
     el.innerHTML = `<li class="empty">Журнал видят только Пупу и Денко.</li>`;
     return;
   }
+  const id = parseSectorQuery(search.value);
   const fmt = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-  el.innerHTML = world.news.length
-    ? [...world.news].reverse().map((n) => `<li><time>${fmt.format(n.at)}</time> ${esc(n.text)}</li>`).join('')
-    : `<li class="empty">Пока тихо: планета ждёт первых захватов.</li>`;
+  let list = [...world.news].reverse();
+  if (id === null) find.innerHTML = '';
+  else if (Number.isNaN(id)) find.innerHTML = `<p class="muted small">Секторов всего ${SECTORS}: введи число от 1 до ${SECTORS}.</p>`;
+  else {
+    list = list.filter((n) => n.sector === id);
+    const s = world.sectors[id];
+    const who = s.owner ? NAME[s.owner] : 'ничей';
+    find.innerHTML = `<button type="button" class="cta cta--inline cta--wide" data-goto="${id}">🪐 Показать сектор №${id + 1} на планете</button>
+      <p class="muted small">Сейчас: ${who}${s.memories.length ? ` · воспоминаний: ${s.memories.length}` : ''}</p>`;
+  }
+  el.innerHTML = list.length
+    ? list
+        .map((n) => {
+          const go = Number.isInteger(n.sector)
+            ? `<button type="button" class="goto" data-goto="${n.sector}" aria-label="Перейти к сектору №${n.sector! + 1}">№${n.sector! + 1} →</button>`
+            : '';
+          return `<li><span><time>${fmt.format(n.at)}</time> ${esc(n.text)}</span>${go}</li>`;
+        })
+        .join('')
+    : id !== null && !Number.isNaN(id)
+      ? `<li class="empty">Про сектор №${id + 1} новостей пока нет.</li>`
+      : `<li class="empty">Пока тихо: планета ждёт первых захватов.</li>`;
+  el.querySelectorAll<HTMLElement>('button').forEach(fx.pressable);
+  find.querySelectorAll<HTMLElement>('button').forEach(fx.pressable);
+}
+
+/** Из журнала — к сектору на планете. */
+function goToSector(id: number): void {
+  if (!(id >= 0 && id < SECTORS)) return;
+  ($('news-q') as HTMLInputElement).blur();
+  setTab('world');
+  $('hint').hidden = true;
+  openSector(id);
 }
 
 // ───────── вкладки, режимы, настройки ─────────
@@ -467,16 +637,30 @@ function setMode(m: typeof mode): void {
   document.querySelectorAll<HTMLButtonElement>('#modes [data-mode]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.mode === m)));
 }
 
+const STYLE_LABEL = Object.fromEntries(STYLES);
+
 function renderSettings(): void {
   const el = $('settings-body');
   const me = world?.me;
   let html = '';
   if (me && world) {
-    const p = world.players[me];
-    html += `<p class="muted small">Так выглядят твои сектора на планете.</p>
+    const p = lookDraft ?? world.players[me];
+    html += `<p class="muted small">Так выглядят твои сектора на планете. Карта поменяется, когда нажмёшь «Готово».</p>
+      <div class="look-preview" id="look-preview" style="--c:${p.color}" data-style="${p.style}">
+        <span class="look-preview__hex" aria-hidden="true"></span>
+        <span><b>${NAME[me]}</b><small class="muted" id="look-preview-text">${STYLE_LABEL[p.style] ?? ''} · ${p.color}</small></span>
+      </div>
       <h3 class="panel__sub">Цвет</h3><div class="swatches">${SWATCHES.map((c) => `<button type="button" class="swatch ${c === p.color ? 'is-on' : ''}" style="--c:${c}" data-color="${c}" aria-label="Цвет ${c}" aria-pressed="${c === p.color}"></button>`).join('')}
-      <label class="swatch swatch--custom" style="--c:${p.color}" aria-label="Свой цвет"><input type="color" id="color-custom" value="${p.color}" /></label></div>
+      <label class="swatch swatch--custom ${SWATCHES.includes(p.color) ? '' : 'is-on'}" aria-label="Свой цвет"><input type="color" id="color-custom" value="${p.color}" /></label></div>
       <h3 class="panel__sub">Стиль территории</h3><div class="chips">${STYLES.map(([k, label]) => `<button type="button" class="pill ${k === p.style ? 'is-on' : ''}" data-style="${k}" aria-pressed="${k === p.style}">${label}</button>`).join('')}</div>`;
+    const hidden = world.hiddenBankIds ?? [];
+    if (hidden.length) {
+      html += `<h3 class="panel__sub">Убрано из банка вопросов: ${hidden.length}</h3><ul class="hidden-q">${hidden
+        .map((id) => BANK.find((q) => q.id === id))
+        .filter((q) => q)
+        .map((q) => `<li><span>${esc(questionText(q!.text, me))}</span><button type="button" class="ghost ghost--sm" data-unhide="${q!.id}">Вернуть</button></li>`)
+        .join('')}</ul>`;
+    }
   } else {
     html += `<p class="muted">Настройки доступны Пупу и Денко.</p>`;
   }
@@ -493,32 +677,97 @@ function renderSettings(): void {
   el.querySelectorAll<HTMLElement>('button').forEach(fx.pressable);
 }
 
-async function saveLook(look: { color?: string; style?: string }): Promise<void> {
+/** Обновить в настройках только выделение и образец — без перерисовки, чтобы не закрыть открытую палитру. */
+function showLookDraft(): void {
+  if (!lookDraft) return;
+  const { color, style } = lookDraft;
+  const el = $('settings-body');
+  const preview = document.getElementById('look-preview');
+  if (preview) {
+    preview.style.setProperty('--c', color);
+    preview.dataset.style = style;
+    $('look-preview-text').textContent = `${STYLE_LABEL[style] ?? ''} · ${color}`;
+  }
+  el.querySelectorAll<HTMLElement>('[data-color]').forEach((b) => {
+    b.classList.toggle('is-on', b.dataset.color === color);
+    b.setAttribute('aria-pressed', String(b.dataset.color === color));
+  });
+  el.querySelector('.swatch--custom')?.classList.toggle('is-on', !SWATCHES.includes(color));
+  el.querySelectorAll<HTMLElement>('[data-style]').forEach((b) => {
+    b.classList.toggle('is-on', b.dataset.style === style);
+    b.setAttribute('aria-pressed', String(b.dataset.style === style));
+  });
+}
+
+function draftFromWorld(): typeof lookDraft {
+  const me = world?.me;
+  return me && world ? { color: world.players[me].color, style: world.players[me].style } : null;
+}
+
+function closeSettings(): void {
+  lookDraft = null;
+  $('panel-settings').hidden = true;
+}
+
+/** «Готово»: сохранить черновик стиля одним запросом и только тогда перекрасить карту. */
+async function applyLookDraft(btn: HTMLButtonElement): Promise<void> {
+  const me = world?.me;
+  if (!me || !world || !lookDraft) return closeSettings();
+  const cur = world.players[me];
+  const change: { color?: string; style?: string } = {};
+  if (lookDraft.color !== cur.color) change.color = lookDraft.color;
+  if (lookDraft.style !== cur.style) change.style = lookDraft.style;
+  if (!Object.keys(change).length) return closeSettings();
+  btn.disabled = true;
   try {
-    applyWorld((await act('look', look)).world);
-    renderSettings();
+    applyWorld((await act('look', change)).world);
+    closeSettings();
+    haptic('success');
   } catch (e) {
     toast(e instanceof ApiError ? e.message : 'Не сохранилось');
+  } finally {
+    btn.disabled = false;
   }
 }
 
 function setupSettings(): void {
   $('open-settings').addEventListener('click', () => {
+    lookDraft = draftFromWorld();
     renderSettings();
     $('panel-settings').hidden = false;
   });
-  $('settings-close').addEventListener('click', () => ($('panel-settings').hidden = true));
+  $('settings-close').addEventListener('click', (e) => void applyLookDraft(e.currentTarget as HTMLButtonElement));
+  $('settings-cancel').addEventListener('click', closeSettings);
   const body = $('settings-body');
   body.addEventListener('click', (e) => {
-    const t = (e.target as HTMLElement).closest<HTMLElement>('[data-color],[data-style],[data-as],[data-act]');
+    const t = (e.target as HTMLElement).closest<HTMLElement>('[data-color],[data-style],[data-as],[data-act],[data-unhide]');
     if (!t) return;
-    if (t.dataset.color) void saveLook({ color: t.dataset.color });
-    if (t.dataset.style) void saveLook({ style: t.dataset.style });
+    if (t.dataset.color && lookDraft) {
+      lookDraft.color = t.dataset.color;
+      showLookDraft();
+    }
+    if (t.dataset.style && lookDraft) {
+      lookDraft.style = t.dataset.style;
+      showLookDraft();
+    }
+    if (t.dataset.unhide) {
+      const id = t.dataset.unhide;
+      void act('bank', { bankId: id, hidden: false })
+        .then((r) => {
+          applyWorld(r.world);
+          renderSettings();
+          toast('Вопрос вернулся в банк');
+        })
+        .catch((err) => toast(err instanceof ApiError ? err.message : 'Не получилось'));
+    }
     if (t.dataset.as) {
       setDevAs(t.dataset.as);
       promptedPending = false;
       closeSheet();
-      void refresh().then(renderSettings);
+      void refresh().then(() => {
+        lookDraft = draftFromWorld();
+        renderSettings();
+      });
     }
     if (t.dataset.act === 'hour-now') {
       hourOverride = null;
@@ -526,12 +775,14 @@ function setupSettings(): void {
       renderSettings();
     }
   });
-  body.addEventListener('change', (e) => {
-    const t = e.target as HTMLInputElement;
-    if (t.id === 'color-custom') void saveLook({ color: t.value });
-  });
+  // Палитру можно крутить сколько угодно: меняется только образец, карта — по «Готово».
   body.addEventListener('input', (e) => {
     const t = e.target as HTMLInputElement;
+    if (t.id === 'color-custom' && lookDraft && /^#[0-9a-f]{6}$/i.test(t.value)) {
+      lookDraft.color = t.value.toLowerCase();
+      showLookDraft();
+      return;
+    }
     if (t.id !== 'hour') return;
     hourOverride = Number(t.value);
     $('hour-val').textContent = hourOverride.toFixed(2);
@@ -572,7 +823,17 @@ function setupChrome(): void {
     fx.pressable($(id));
     $(id).addEventListener('click', () => planet.zoomBy(k));
   }
-  [$('open-settings'), $('settings-close')].forEach(fx.pressable);
+  [$('open-settings'), $('settings-close'), $('settings-cancel')].forEach(fx.pressable);
+  $('panel-hearts').addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>('[data-goto]');
+    if (b) goToSector(Number(b.dataset.goto));
+  });
+  $('news-q').addEventListener('input', renderNews);
+  $('news-q').addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    const id = parseSectorQuery(($('news-q') as HTMLInputElement).value);
+    if (id !== null && !Number.isNaN(id)) goToSector(id);
+  });
   planet.onPickCell = (id) => {
     if (tab !== 'world') setTab('world');
     $('hint').hidden = true;
@@ -583,6 +844,7 @@ function setupChrome(): void {
 
 // ───────── старт ─────────
 setupTelegram();
+setupStage();
 setupChrome();
 setupSheet();
 setupSettings();

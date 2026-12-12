@@ -41,6 +41,7 @@ export function createWorld() {
     },
     sectors: Array.from({ length: SECTOR_COUNT }, (_, id) => emptySector(id)),
     news: [],
+    hiddenBank: [], // id вопросов, которые игроки убрали из общего банка
   };
 }
 
@@ -118,6 +119,7 @@ function resolveQuestion(world, question) {
     const q = BANK_BY_ID.get(question.bankId);
     if (!q) throw new GameError('bad_question', 'Такого вопроса нет');
     if (usedBankIds(world).has(q.id)) throw new GameError('question_used', 'Этот вопрос уже занят другим сектором');
+    if (world.hiddenBank.includes(q.id)) throw new GameError('question_hidden', 'Этот вопрос убрали из банка');
     return { bankId: q.id, text: q.text, theme: q.theme, custom: false };
   }
   if (question?.custom != null && typeof question.custom !== 'string') throw new GameError('bad_input', 'Вопрос должен быть текстом');
@@ -129,8 +131,9 @@ function resolveQuestion(world, question) {
   return { bankId: null, text, theme, custom: true };
 }
 
-function addNews(world, now, text) {
-  world.news.push({ at: now, text });
+// sector — номер сектора (индекс), чтобы из журнала можно было перейти к нему. Сам ответ в журнал не попадает.
+function addNews(world, now, text, sector = null) {
+  world.news.push(sector === null ? { at: now, text } : { at: now, text, sector });
   if (world.news.length > MAX_NEWS) world.news.splice(0, world.news.length - MAX_NEWS);
 }
 
@@ -153,7 +156,7 @@ export function captureNeutral(world, player, sectorId, { question, answer }, no
   s.lockedUntil = now + LOCK_MS;
   s.attempts = {};
   me.neutralCaptures += 1;
-  addNews(world, now, `${NAMES[player]} ${player === 'pupu' ? 'заняла' : 'занял'} сектор ${num(s)}`);
+  addNews(world, now, `${NAMES[player]} ${player === 'pupu' ? 'заняла' : 'занял'} сектор ${num(s)}`, s.id);
   return { sector: s };
 }
 
@@ -178,7 +181,7 @@ export function guess(world, player, sectorId, text, now) {
     att.wrong.push(g);
     if (att.n >= MAX_ATTEMPTS) {
       att.blockedUntil = now + BLOCK_MS;
-      addNews(world, now, `${NAMES[player]} не ${player === 'pupu' ? 'смогла' : 'смог'} отвоевать сектор ${num(s)}`);
+      addNews(world, now, `${NAMES[player]} не ${player === 'pupu' ? 'смогла' : 'смог'} отвоевать сектор ${num(s)}`, s.id);
     }
     return { correct: false, attemptsLeft: Math.max(0, MAX_ATTEMPTS - att.n), blockedUntil: att.blockedUntil };
   }
@@ -205,7 +208,7 @@ export function guess(world, player, sectorId, text, now) {
     s.answers = {};
   }
   const verb = player === 'pupu' ? 'угадала' : 'угадал';
-  addNews(world, now, `${NAMES[player]} ${verb} факт о ${owner === 'pupu' ? 'Пупу' : 'Денко'} и отвоевал${player === 'pupu' ? 'а' : ''} сектор ${num(s)} — там выросло воспоминание (${THEMES[memory.theme].building})`);
+  addNews(world, now, `${NAMES[player]} ${verb} факт о ${owner === 'pupu' ? 'Пупу' : 'Денко'} и отвоевал${player === 'pupu' ? 'а' : ''} сектор ${num(s)} — там выросло воспоминание (${THEMES[memory.theme].building})`, s.id);
   return { correct: true, memory, need };
 }
 
@@ -225,7 +228,7 @@ export function expireAwaiting(world, now) {
     s.attempts = {};
     s.lockedUntil = 0;
     changed = true;
-    addNews(world, now, `Сектор ${num(s)} опустел: ${NAMES[who]} не ${who === 'pupu' ? 'успела' : 'успел'} спрятать там факт`);
+    addNews(world, now, `Сектор ${num(s)} опустел: ${NAMES[who]} не ${who === 'pupu' ? 'успела' : 'успел'} спрятать там факт`, s.id);
   }
   return changed;
 }
@@ -242,8 +245,33 @@ export function answerPending(world, player, sectorId, { question, answer }, now
     s.answers[player] = parsed;
   }
   s.awaiting = null;
-  addNews(world, now, `${NAMES[player]} ${player === 'pupu' ? 'спрятала' : 'спрятал'} новый факт в секторе ${num(s)}`);
+  addNews(world, now, `${NAMES[player]} ${player === 'pupu' ? 'спрятала' : 'спрятал'} новый факт в секторе ${num(s)}`, s.id);
   return { sector: s };
+}
+
+/**
+ * Владелец меняет свой ответ в своём секторе (опечатка, передумал). Чтобы это было честно, у соперника
+ * обнуляются попытки и пауза в этом секторе, а в журнале появляется запись — без самого ответа.
+ */
+export function editAnswer(world, player, sectorId, answer, now) {
+  const s = sectorOf(world, sectorId);
+  if (s.owner !== player || s.awaiting || !s.answers[player]) throw new GameError('not_yours', 'Менять можно только свой ответ в своём секторе');
+  const parsed = parseAnswer(answer);
+  if (parsed.raw === s.answers[player].raw) return { sector: s, changed: false };
+  s.answers[player] = parsed;
+  delete s.attempts[other(player)];
+  addNews(world, now, `${NAMES[player]} ${player === 'pupu' ? 'изменила' : 'изменил'} ответ в секторе ${num(s)}`, s.id);
+  return { sector: s, changed: true };
+}
+
+/** Убрать вопрос из общего банка или вернуть его. Уже занятые сектора не трогаем. */
+export function setBankHidden(world, player, bankId, hidden) {
+  if (typeof bankId !== 'string' || !BANK_BY_ID.has(bankId)) throw new GameError('bad_question', 'Такого вопроса нет');
+  const set = new Set(world.hiddenBank);
+  if (hidden) set.add(bankId);
+  else set.delete(bankId);
+  world.hiddenBank = BANK.filter((q) => set.has(q.id)).map((q) => q.id);
+  return { hiddenBank: world.hiddenBank };
 }
 
 export function setLook(world, player, { color, style }) {
@@ -292,8 +320,17 @@ export function viewFor(world, viewer, now) {
     players,
     sectors,
     usedBankIds: isPlayer ? [...usedBankIds(world)] : [],
-    news: isPlayer ? world.news.slice(-60) : [],
+    hiddenBankIds: isPlayer ? world.hiddenBank : [],
+    news: isPlayer ? world.news.map(withSector) : [],
   };
+}
+
+// В старых записях журнала номера сектора нет отдельным полем — достаём его из текста «№12».
+function withSector(n) {
+  if (Number.isInteger(n.sector)) return n;
+  const m = /№(\d+)/.exec(n.text);
+  const id = m ? Number(m[1]) - 1 : -1;
+  return id >= 0 && id < SECTOR_COUNT ? { ...n, sector: id } : n;
 }
 
 /** Журнал для сообщения «Отправить в чат»: последние события, без самих ответов. */
@@ -325,6 +362,7 @@ export function reviveWorld(data) {
   for (const p of PLAYERS) Object.assign(w.players[p], data.players?.[p] ?? {});
   for (const s of data.sectors) if (s && Number.isInteger(s.id) && w.sectors[s.id]) w.sectors[s.id] = { ...emptySector(s.id), ...s };
   w.news = Array.isArray(data.news) ? data.news.slice(-MAX_NEWS) : [];
+  w.hiddenBank = Array.isArray(data.hiddenBank) ? data.hiddenBank.filter((id) => BANK_BY_ID.has(id)) : [];
   return w;
 }
 

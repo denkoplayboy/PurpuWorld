@@ -1,10 +1,10 @@
 // 3D-сцена планеты: поверхность из ячеек-секторов, облака, атмосфера, звёзды и постройки-воспоминания.
 // Свет «привязан» к камере: как бы ни крутили планету, день — это освещённая сторона перед глазами.
 import * as THREE from 'three';
-import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { buildGrid, type Cell } from './grid';
 import { SURFACE_VERT, SURFACE_FRAG, CLOUD_VERT, CLOUD_FRAG, ATMO_VERT, ATMO_FRAG, BAKE_VERT, BAKE_FRAG } from './shaders';
 import { makeBuilding, setNight } from './buildings';
+import { GlobeControls } from './controls';
 
 export interface CellPaint {
   color: string | null; // цвет владельца или null — нейтральный
@@ -30,11 +30,13 @@ export class PlanetView {
   readonly cells: Cell[];
   onPickCell: (id: number) => void = () => {};
   onPickMemory: (id: string) => void = () => {};
+  /** Сектор, к которому камера повёрнута по выбору (-1 — человек с тех пор крутил планету сам). */
+  focused = -1;
 
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
   private camera: THREE.PerspectiveCamera;
-  private controls: OrbitControls;
+  private controls: GlobeControls;
   private surface: THREE.Mesh;
   private surfaceMat: THREE.ShaderMaterial;
   private cloudMat: THREE.ShaderMaterial;
@@ -49,7 +51,6 @@ export class PlanetView {
   private selected = -1;
   private clock = new THREE.Clock();
   private sky = { day: 1, gold: 0 };
-  private fly: { from: THREE.Vector3; to: THREE.Vector3; t: number } | null = null;
   private running = true;
 
   constructor(private host: HTMLElement) {
@@ -60,18 +61,9 @@ export class PlanetView {
     host.append(this.renderer.domElement);
 
     this.camera = new THREE.PerspectiveCamera(40, 1, 0.01, 200);
-    this.camera.position.set(0, 0.35, 1).normalize().multiplyScalar(DIST_START);
-
-    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
-    this.controls.enablePan = false;
-    this.controls.enableDamping = true;
-    this.controls.dampingFactor = 0.08;
-    this.controls.minDistance = DIST_MIN;
-    this.controls.maxDistance = DIST_MAX;
-    this.controls.zoomSpeed = 0.8;
-    this.controls.minPolarAngle = 0.05;
-    this.controls.maxPolarAngle = Math.PI - 0.05;
-    this.controls.addEventListener('start', () => (this.fly = null));
+    this.controls = new GlobeControls(this.camera, this.renderer.domElement, DIST_START, DIST_MIN, DIST_MAX);
+    this.controls.lookFrom(new THREE.Vector3(0, 0.35, 1));
+    this.controls.onStart = () => (this.focused = -1);
 
     // Данные секторов для шейдера: 128×2 RGBA.
     const data = new Uint8Array(128 * 2 * 4);
@@ -128,7 +120,7 @@ export class PlanetView {
     // Стартовое приближение: планета на четверть больше короткой стороны экрана — и на телефоне, и на компьютере.
     const half = Math.atan(Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) * Math.min(1, this.camera.aspect));
     const start = 1 / Math.sin(Math.min(1.2, Math.atan(1.25 * Math.tan(half))));
-    this.camera.position.setLength(THREE.MathUtils.clamp(start, DIST_MIN + 0.2, DIST_START));
+    this.controls.setDistance(THREE.MathUtils.clamp(start, DIST_MIN + 0.2, DIST_START));
     document.addEventListener('visibilitychange', () => {
       this.running = document.visibilityState === 'visible';
       if (this.running) this.loop();
@@ -212,36 +204,50 @@ export class PlanetView {
     return { x: r.left + scrollX + ((p.x + 1) / 2) * r.width, y: r.top + scrollY + ((1 - p.y) / 2) * r.height };
   }
 
-  /** Плавно повернуть камеру к сектору, не меняя приближения. */
-  flyTo(id: number): void {
+  /**
+   * Плавно повернуть планету так, чтобы сектор оказался по центру экрана по горизонтали и на высоте yNdc
+   * по вертикали (−1 низ, 0 середина, 1 верх; main.ts передаёт середину свободного от листа места).
+   * Приближение не меняется, сама планета остаётся в центре экрана. Поворот — кратчайший, без кувырков.
+   */
+  flyTo(id: number, yNdc = 0): void {
     const c = this.cells[id];
     if (!c) return;
-    const dist = this.camera.position.length();
-    // Камеру ставим чуть «ниже» сектора: так он оказывается в верхней части экрана, над нижним листом.
+    this.focused = id;
     const n = c.center;
-    const up = new THREE.Vector3(0, 1, 0).addScaledVector(n, -n.y);
-    // Нужен угол φ на сфере, под которым сектор виден из камеры на угол β от центра экрана:
-    // tan β = sin φ / (d − cos φ). Решаем простыми итерациями.
-    const beta = THREE.MathUtils.degToRad(this.camera.fov / 2) * 0.48;
-    let tilt = 0;
-    for (let i = 0; i < 12; i++) tilt = Math.asin(THREE.MathUtils.clamp(Math.tan(beta) * (dist - Math.cos(tilt)), -1, 1));
-    const to = (up.lengthSq() < 1e-4 ? n.clone() : n.clone().multiplyScalar(Math.cos(tilt)).addScaledVector(up.normalize(), -Math.sin(tilt)))
-      .normalize()
-      .multiplyScalar(dist);
-    this.fly = { from: this.camera.position.clone(), to, t: 0 };
+    const dist = this.controls.goalDistance;
+    // Сектор должен быть виден под углом β от оси камеры: tan β = sin φ / (d − cos φ), где φ — угол между
+    // направлением на камеру и на сектор из центра планеты. Решаем простыми итерациями.
+    const beta = Math.atan(THREE.MathUtils.clamp(yNdc, -0.9, 0.9) * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)));
+    let phi = 0;
+    for (let i = 0; i < 12; i++) phi = Math.asin(THREE.MathUtils.clamp(Math.tan(beta) * (dist - Math.cos(phi)), -1, 1));
+    const q = this.controls.q.clone();
+    const r = new THREE.Quaternion();
+    for (let i = 0; i < 3; i++) {
+      // Камеру ставим «ниже» сектора вдоль экранной вертикали — тогда сектор оказывается выше центра.
+      const up = new THREE.Vector3(0, 1, 0).applyQuaternion(q).projectOnPlane(n);
+      const want = up.lengthSq() < 1e-6 ? n.clone() : n.clone().multiplyScalar(Math.cos(phi)).addScaledVector(up.normalize(), -Math.sin(phi)).normalize();
+      const from = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
+      q.premultiply(r.setFromUnitVectors(from, want)).normalize();
+    }
+    if (this.controls.q.angleTo(q) < 1e-3) return;
+    this.controls.animateTo(q, THREE.MathUtils.clamp(0.45 + this.controls.q.angleTo(q) * 0.25, 0.45, 0.9));
   }
 
   /** Кадр для обложки: планета целиком и сдвинута вправо, слева место под название. */
   posterFrame(): void {
-    this.camera.position.setLength(3.9);
+    this.controls.setDistance(3.9);
     const w = this.host.clientWidth || innerWidth;
     const h = this.host.clientHeight || innerHeight;
     this.camera.setViewOffset(w, h, -w * 0.2, 0, w, h);
   }
 
+  /** Камера ещё летит к сектору. */
+  get flying(): boolean {
+    return this.controls.flying;
+  }
+
   zoomBy(k: number): void {
-    const d = THREE.MathUtils.clamp(this.camera.position.length() * k, DIST_MIN, DIST_MAX);
-    this.camera.position.setLength(d);
+    this.controls.setDistance(this.controls.goalDistance * k, true);
   }
 
   private setupPicking(): void {
@@ -285,17 +291,7 @@ export class PlanetView {
     const dt = Math.min(this.clock.getDelta(), 0.05);
     const t = this.clock.elapsedTime;
 
-    if (this.fly) {
-      this.fly.t = Math.min(1, this.fly.t + dt / 0.7);
-      const k = 1 - (1 - this.fly.t) ** 3;
-      const len = this.fly.from.length();
-      this.camera.position.copy(this.fly.from).lerp(this.fly.to, k).setLength(len);
-      if (this.fly.t >= 1) this.fly = null;
-    }
-    // Чем ближе камера, тем медленнее вращение — палец «держит» поверхность.
-    const dist = this.camera.position.length();
-    this.controls.rotateSpeed = THREE.MathUtils.clamp((dist - 1) * 0.9, 0.18, 1);
-    this.controls.update();
+    this.controls.update(dt);
 
     // Солнце в системе координат камеры: днём спереди-слева, ночью за планетой, на закате сбоку.
     const { day, gold } = this.sky;

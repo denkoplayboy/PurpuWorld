@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import {
   createWorld, captureNeutral, guess, answerPending, viewFor, matches, normalize, parseAnswer,
   NEUTRAL_LIMIT, LOCK_MS, BLOCK_MS, SECTOR_COUNT, GameError, reviveWorld, newsDigest, setLook, expireAwaiting,
+  editAnswer, setBankHidden,
 } from '../shared/game.mjs';
-import { BANK } from '../shared/questions.mjs';
+import { BANK, THEMES, genderize } from '../shared/questions.mjs';
 
 const T0 = 1_800_000_000_000;
 const code = (fn) => { try { fn(); } catch (e) { if (e instanceof GameError) return e.code; throw e; } return 'ok'; };
@@ -170,4 +171,55 @@ test('нестроковые поля и темы из прототипа отк
   }
   captureNeutral(w, 'pupu', 9, { question: { custom: 'q?' }, answer: 'x' }, T0);
   assert.equal(code(() => guess(w, 'denko', 9, 42, T0 + LOCK_MS)), 'bad_input');
+});
+
+test('свой ответ можно изменить: у соперника попытки начинаются заново, ответ не утекает', () => {
+  const w = createWorld();
+  captureNeutral(w, 'pupu', 4, { question: { bankId: 'q3' }, answer: 'какао' }, T0);
+  const t = T0 + LOCK_MS;
+  guess(w, 'denko', 4, 'чай', t);
+  guess(w, 'denko', 4, 'кофе', t);
+  assert.equal(code(() => editAnswer(w, 'denko', 4, 'x', t)), 'not_yours');
+  assert.equal(code(() => editAnswer(w, 'pupu', 4, '  ', t)), 'empty_answer');
+  assert.equal(editAnswer(w, 'pupu', 4, 'Глинтвейн / глинт', t).changed, true);
+  assert.equal(viewFor(w, 'pupu', t).sectors[4].myAnswer, 'Глинтвейн / глинт');
+  assert.equal(viewFor(w, 'denko', t).sectors[4].myAttempts.left, 3);
+  assert.equal(guess(w, 'denko', 4, 'какао', t).correct, false);
+  assert.equal(guess(w, 'denko', 4, 'глинт', t).correct, true);
+  assert.ok(!JSON.stringify(viewFor(w, 'denko', t).news).includes('Глинтвейн'));
+  assert.ok(!newsDigest(w).toLowerCase().includes('глинтвейн'));
+  // пока новый владелец не ответил, менять нечего
+  assert.equal(code(() => editAnswer(w, 'denko', 4, 'y', t)), 'not_yours');
+});
+
+test('вопрос можно убрать из банка и вернуть', () => {
+  const w = createWorld();
+  setBankHidden(w, 'pupu', 'q7', true);
+  setBankHidden(w, 'denko', 'q2', true);
+  assert.deepEqual(viewFor(w, 'denko', T0).hiddenBankIds, ['q2', 'q7']);
+  assert.deepEqual(viewFor(w, null, T0).hiddenBankIds, []);
+  assert.equal(code(() => captureNeutral(w, 'denko', 0, { question: { bankId: 'q7' }, answer: 'a' }, T0)), 'question_hidden');
+  assert.equal(code(() => setBankHidden(w, 'pupu', 'q9999', true)), 'bad_question');
+  setBankHidden(w, 'pupu', 'q7', false);
+  assert.equal(code(() => captureNeutral(w, 'denko', 0, { question: { bankId: 'q7' }, answer: 'a' }, T0)), 'ok');
+  assert.deepEqual(reviveWorld(JSON.parse(JSON.stringify(w))).hiddenBank, ['q2']);
+});
+
+test('в журнале у новостей про сектор есть его номер, в том числе у старых записей', () => {
+  const w = createWorld();
+  captureNeutral(w, 'pupu', 11, { question: { bankId: 'q1' }, answer: 'плов' }, T0);
+  w.news.push({ at: T0 + 1, text: 'Пупу заняла сектор №40' }); // запись из старой версии
+  const news = viewFor(w, 'denko', T0).news;
+  assert.equal(news[0].sector, 11);
+  assert.equal(news[1].sector, 39);
+});
+
+test('банк вопросов: уникальные id подряд, известные темы, метки рода раскрываются', () => {
+  assert.equal(BANK.length, 155);
+  BANK.forEach((q, i) => {
+    assert.equal(q.id, `q${i + 1}`);
+    assert.ok(Object.hasOwn(THEMES, q.theme), q.text);
+    for (const p of ['pupu', 'denko']) assert.ok(!/[{}|]/.test(genderize(q.text, p)), q.text);
+  });
+  assert.equal(new Set(BANK.map((q) => q.text)).size, BANK.length);
 });

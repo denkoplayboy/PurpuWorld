@@ -6,7 +6,8 @@ import { readFile, writeFile, rename, mkdir, stat, open } from 'node:fs/promises
 import { join, extname, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  createWorld, reviveWorld, viewFor, captureNeutral, guess, answerPending, setLook, newsDigest, expireAwaiting, GameError,
+  createWorld, reviveWorld, viewFor, captureNeutral, guess, answerPending, editAnswer, setBankHidden, setLook, newsDigest, expireAwaiting,
+  GameError,
 } from './shared/game.mjs';
 
 const PORT = Number(process.env.PORT ?? 8080);
@@ -332,6 +333,8 @@ const ACTIONS = {
   guess: (p, b, now) => guess(world, p, b.sector, b.guess, now),
   answer: (p, b, now) => answerPending(world, p, b.sector, { question: b.question, answer: b.answer }, now),
   look: (p, b) => setLook(world, p, { color: b.color, style: b.style }),
+  edit: (p, b, now) => editAnswer(world, p, b.sector, b.answer, now),
+  bank: (p, b) => setBankHidden(world, p, b.bankId, b.hidden !== false),
 };
 
 async function handleWorld(req, res) {
