@@ -1,5 +1,6 @@
 // Космос: далёкие туманности (запечённая кубическая карта), звёзды разной яркости и цвета с лёгким мерцанием
-// и редкая пыль поближе — она чуть смещается при вращении и даёт глубину.
+// и редкая пыль поближе — она чуть смещается при вращении и даёт глубину. В виде «Низкий» звёзды не мерцают
+// и пыли нет.
 import * as THREE from 'three';
 
 const SKY_VERT = /* glsl */ `
@@ -33,8 +34,11 @@ varying float vA;
 void main() {
   vec4 p = projectionMatrix * mat4(mat3(viewMatrix)) * vec4(position, 1.0);
   gl_Position = p.xyww;
-  float tw = 0.82 + 0.18 * sin(uTime * (0.6 + aPhase * 1.7) + aPhase * 40.0);
-  vColor = aColor * tw;
+#ifdef TWINKLE
+  vColor = aColor * (0.82 + 0.18 * sin(uTime * (0.6 + aPhase * 1.7) + aPhase * 40.0));
+#else
+  vColor = aColor * 0.9;
+#endif
   vA = 1.0;
   gl_PointSize = aSize * uPx;
 }
@@ -55,19 +59,18 @@ void main() {
 export class Space {
   readonly group = new THREE.Group();
   private sky: THREE.Mesh;
-  private stars: THREE.Points;
-  private dust: THREE.Points;
+  private points: THREE.Points[];
 
-  constructor(skyTex: THREE.Texture, starCount: number) {
+  constructor(skyTex: THREE.Texture, starCount: number, private animated: boolean) {
     this.sky = new THREE.Mesh(
       new THREE.SphereGeometry(10, 32, 20),
       new THREE.ShaderMaterial({ vertexShader: SKY_VERT, fragmentShader: SKY_FRAG, uniforms: { uSky: { value: skyTex }, uReady: { value: 0 } }, side: THREE.BackSide, depthWrite: false }),
     );
     this.sky.renderOrder = -10;
     this.sky.frustumCulled = false;
-    this.stars = this.makeStars(starCount, false);
-    this.dust = this.makeStars(Math.round(starCount * 0.12), true);
-    this.group.add(this.sky, this.stars, this.dust);
+    this.points = [this.makeStars(starCount, false)];
+    if (animated) this.points.push(this.makeStars(Math.round(starCount * 0.12), true));
+    this.group.add(this.sky, ...this.points);
   }
 
   set ready(v: number) {
@@ -102,6 +105,7 @@ export class Space {
       vertexShader: STAR_VERT,
       fragmentShader: STAR_FRAG,
       uniforms: { uTime: { value: 0 }, uPx: { value: 1 } },
+      defines: this.animated ? { TWINKLE: 1 } : {},
       transparent: true,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
@@ -113,7 +117,7 @@ export class Space {
   }
 
   update(t: number, dpr: number): void {
-    for (const p of [this.stars, this.dust]) {
+    for (const p of this.points) {
       const u = (p.material as THREE.ShaderMaterial).uniforms;
       u.uTime.value = t;
       u.uPx.value = dpr;
@@ -121,7 +125,7 @@ export class Space {
   }
 
   dispose(): void {
-    for (const o of [this.sky, this.stars, this.dust]) {
+    for (const o of [this.sky, ...this.points]) {
       o.geometry.dispose();
       (o.material as THREE.Material).dispose();
     }

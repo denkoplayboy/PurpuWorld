@@ -113,7 +113,7 @@ export function heartsVisible(visible: boolean): void {
   if (!visible) polling = false;
 }
 
-// Кнопка «Отправить в чат» (Bot API 8.0+): сервер готовит сообщение с журналом новостей,
+// Кнопка «Отправить в чат» (Bot API 8.0+): сервер готовит сообщение со счётом секторов,
 // Telegram показывает окно выбора чата.
 function setupShare(): void {
   const btn = document.getElementById('share') as HTMLButtonElement | null;

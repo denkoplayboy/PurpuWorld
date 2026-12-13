@@ -2,7 +2,8 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
+import { createServer } from 'node:http';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -32,9 +33,12 @@ const call = async (path, user, body) => {
 
 const BROKEN = '{"version":1,"sectors":[{"id":0,"owner":"pupu"'; // обрезанный файл
 
-async function startServer(dir, port) {
+// Остановить сервер и дождаться выхода: иначе он может дописать файл, пока каталог уже удаляется.
+const stop = (p) => (p.exitCode !== null ? Promise.resolve() : new Promise((r) => (p.once('exit', r), p.kill())));
+
+async function startServer(dir, port, env = {}) {
   const p = spawn(process.execPath, ['server.mjs'], {
-    env: { ...process.env, PORT: String(port), DATA_DIR: dir, BOT_TOKEN: TOKEN, PUPU_ID: '111', DENKO_ID: '222', TELEGRAM_API: 'http://127.0.0.1:9', PUBLIC_URL: '' },
+    env: { ...process.env, PORT: String(port), DATA_DIR: dir, BOT_TOKEN: TOKEN, PUPU_ID: '111', DENKO_ID: '222', TELEGRAM_API: 'http://127.0.0.1:9', PUBLIC_URL: '', ...env },
     stdio: 'pipe',
   });
   for (let i = 0; i < 50; i++) {
@@ -53,8 +57,8 @@ before(async () => {
   proc = await startServer(dataDir, PORT);
 });
 
-after(() => {
-  proc?.kill();
+after(async () => {
+  if (proc) await stop(proc);
   rmSync(dataDir, { recursive: true, force: true });
 });
 
@@ -105,7 +109,7 @@ test('повреждённый world.json не затирается пустой
     assert.ok(bad, 'копия повреждённого файла отложена');
     assert.equal(readFileSync(join(dir, bad), 'utf8'), BROKEN);
   } finally {
-    p.kill();
+    await stop(p);
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -123,4 +127,62 @@ test('правка ответа и банк вопросов через серв
   assert.equal((await call('/api/world/bank', 333, { bankId: 'q31' })).status, 403);
   await call('/api/world/bank', 222, { bankId: 'q30', hidden: false });
   assert.deepEqual((await call('/api/world', 111)).data.hiddenBankIds, []);
+});
+
+test('бот: команда даёт ссылку на мини приложение, «Отправить в чат» — только счёт секторов', async () => {
+  // Поддельный Bot API: запоминаем вызовы и отвечаем как Telegram.
+  const calls = [];
+  const api = createServer(async (req, res) => {
+    let body = '';
+    for await (const c of req) body += c;
+    const method = req.url.split('/').pop();
+    calls.push({ method, params: JSON.parse(body || '{}') });
+    const result = method === 'getMe' ? { username: 'purpu_bot' } : method === 'getWebhookInfo' ? { url: '' } : method === 'savePreparedInlineMessage' ? { id: 'prep1' } : true;
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, result }));
+  });
+  await new Promise((r) => api.listen(0, '127.0.0.1', r));
+  const dir = mkdtempSync(join(tmpdir(), 'purpu-bot-'));
+  const port = PORT + 2000;
+  const p = await startServer(dir, port, { TELEGRAM_API: `http://127.0.0.1:${api.address().port}`, PUBLIC_URL: 'https://planet.example', APP_SHORT_NAME: 'world' });
+  const base = `http://127.0.0.1:${port}`;
+  const hook = (update, secret = createHash('sha256').update(TOKEN).digest('hex').slice(0, 64)) =>
+    fetch(`${base}/telegram/webhook`, { method: 'POST', headers: { 'x-telegram-bot-api-secret-token': secret }, body: JSON.stringify(update) });
+  try {
+    for (let i = 0; i < 50 && !calls.some((c) => c.method === 'setWebhook'); i++) await new Promise((r) => setTimeout(r, 50));
+    const byName = (m) => calls.find((c) => c.method === m)?.params;
+    assert.deepEqual(byName('setWebhook').allowed_updates, ['inline_query', 'message']);
+    assert.equal(byName('setChatMenuButton').menu_button.web_app.url, 'https://planet.example');
+    assert.equal(byName('setMyCommands').commands[0].command, 'planet');
+
+    // секретный ответ Пупу не должен попасть ни в одно сообщение
+    const headers = { 'content-type': 'application/json', 'x-init-data': initData(111) };
+    await fetch(`${base}/api/world/capture`, { method: 'POST', headers, body: JSON.stringify({ sector: 7, question: { custom: 'Тайна?' }, answer: 'Сокровище' }) });
+
+    const dm = await (await hook({ message: { text: '/planet', chat: { id: 5, type: 'private' } } })).json();
+    assert.equal(dm.method, 'sendMessage');
+    assert.equal(dm.chat_id, 5);
+    assert.match(dm.text, /https:\/\/t\.me\/purpu_bot\/world/);
+    assert.equal(dm.reply_markup.inline_keyboard[0][0].web_app.url, 'https://planet.example');
+    const group = await (await hook({ message: { text: '/planet@purpu_bot', chat: { id: -9, type: 'group' } } })).json();
+    assert.equal(group.reply_markup.inline_keyboard[0][0].url, 'https://t.me/purpu_bot/world');
+    // чужая команда и обычный текст — без ответа
+    assert.equal((await hook({ message: { text: '/planet@other_bot', chat: { id: -9, type: 'group' } } })).status, 200);
+    assert.equal(await (await hook({ message: { text: 'привет', chat: { id: 5, type: 'private' } } })).text(), '');
+    assert.equal((await hook({ message: { text: '/planet', chat: { id: 5 } } }, 'x'.repeat(64))).status, 403);
+
+    const inline = await (await hook({ inline_query: { id: 'iq', from: { id: 333 } } })).json();
+    const caption = inline.results[0].caption;
+    assert.match(caption, /Пупу — 1 сектор\n💚 Денко — 0 секторов\n⚪ Свободно — 121 из 122/);
+    const share = await fetch(`${base}/api/share`, { method: 'POST', headers, body: JSON.stringify({ initData: initData(111) }) });
+    assert.equal((await share.json()).id, 'prep1');
+    assert.equal(byName('savePreparedInlineMessage').result.caption, caption);
+    for (const text of [caption, dm.text]) {
+      assert.ok(!text.includes('Сокровище') && !text.includes('Тайна'));
+      assert.ok(!text.includes('заняла'), 'журнала событий в сообщении нет');
+    }
+  } finally {
+    await stop(p);
+    api.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

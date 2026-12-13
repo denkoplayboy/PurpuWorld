@@ -334,24 +334,21 @@ function withSector(n) {
 }
 
 /** Журнал для сообщения «Отправить в чат»: последние события, без самих ответов. */
-export function newsDigest(world, { max = 900, tz = 'Asia/Tashkent' } = {}) {
-  const fmt = new Intl.DateTimeFormat('ru-RU', { timeZone: tz, day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+const plural = (n, one, few, many) => {
+  const d = n % 10, dd = n % 100;
+  return d === 1 && dd !== 11 ? one : d >= 2 && d <= 4 && (dd < 12 || dd > 14) ? few : many;
+};
+
+/**
+ * Короткая сводка «как планета выглядит сейчас» для сообщения «Отправить в чат»: только счёт секторов.
+ * Ответов и журнала тут нет — сообщение может уйти в любой чат.
+ */
+export function planetSummary(world) {
   const owned = { pupu: 0, denko: 0 };
-  let memories = 0;
-  for (const s of world.sectors) {
-    if (s.owner) owned[s.owner] += 1;
-    memories += s.memories.length;
-  }
-  const head = `💜 Пупу: ${owned.pupu} · 💚 Денко: ${owned.denko} · 🏛 воспоминаний: ${memories}`;
-  const lines = [];
-  let len = head.length;
-  for (const n of [...world.news].reverse()) {
-    const line = `• ${fmt.format(n.at)} — ${n.text}`;
-    if (len + line.length + 1 > max) break;
-    lines.push(line);
-    len += line.length + 1;
-  }
-  return lines.length ? `${head}\n${lines.join('\n')}` : `${head}\nПока тихо: планета ждёт первых захватов.`;
+  for (const s of world.sectors) if (s.owner) owned[s.owner] += 1;
+  const free = SECTOR_COUNT - owned.pupu - owned.denko;
+  const n = (k) => `${k} ${plural(k, 'сектор', 'сектора', 'секторов')}`;
+  return [`💜 Пупу — ${n(owned.pupu)}`, `💚 Денко — ${n(owned.denko)}`, `⚪ Свободно — ${free} из ${SECTOR_COUNT}`].join('\n');
 }
 
 /** Загрузка с проверкой: старый или повреждённый файл не должен уронить сервер. */

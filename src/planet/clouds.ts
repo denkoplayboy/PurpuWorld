@@ -5,6 +5,7 @@
 // с облаками, рождаются и затухают — погода никогда не на всей планете сразу.
 import * as THREE from 'three';
 import { NOISE, COLOR, CLOUD_FN, c3 } from './glsl';
+import type { Quality } from './quality';
 
 const VERT = /* glsl */ `
 varying vec3 vWorld;
@@ -41,10 +42,10 @@ void main() {
   float alpha;
   if (uKind < 0.5) {
     float storm;
-    float d = cloudLow(p, uSlice, storm);
+    float d = cloudLow(p, uSlice, true, storm);
     if (d < 0.004) discard;
     float st;
-    float ds = cloudLow(normalize(p + sunT * 0.014), uSlice + 0.6, st);
+    float ds = cloudLow(normalize(p + sunT * 0.014), uSlice + 0.6, false, st);
     float lightT = exp(-ds * 1.8) * (0.55 + 0.45 * uSlice);
     vec3 alb = mix(${c3('#ffffff')}, ${c3('#ffd2e4')}, 0.45);
     alb = mix(alb, ${c3('#6d6684')}, storm * 0.75);
@@ -52,8 +53,10 @@ void main() {
     // серебристая кромка против солнца
     float silver = pow(max(dot(-V, uSun), 0.0), 8.0) * (1.0 - d) * 1.5;
     col = alb * (lit * (1.0 + silver) + amb);
+#ifdef WEATHER
     vec4 wx = weatherAt(p);
     col += ${c3('#dfe3ff')} * wx.z * 4.0 * d * (0.6 + 0.4 * vnoise(p * 300.0 + uTime));
+#endif
     alpha = d * mix(0.5, 0.9, uSlice) * mix(1.0, 1.2, storm);
   } else {
     float c = texture(uCloud, uCirrusRot * p).b;
@@ -89,13 +92,17 @@ export const LOW_R = 1.014;
 export const LOW_STEP = 0.0045;
 export const HIGH_R = 1.04;
 
-export function makeCloudLayers(uniforms: Record<string, THREE.IUniform>, slices: number, segments: number): THREE.Group {
+/** Слои облаков по пресету: «Высокий» — срезы с рваной кромкой, перистые, погода; «Низкий» — один гладкий срез. */
+export function makeCloudLayers(uniforms: Record<string, THREE.IUniform>, q: Quality): THREE.Group {
   const g = new THREE.Group();
+  const defines: Record<string, number> = q.animated ? { WEATHER: 1, CLOUD_ERODE: 1 } : {};
+  const segments = q.animated ? 128 : 80;
   const add = (r: number, slice: number, kind: number, order: number) => {
     const m = new THREE.ShaderMaterial({
       vertexShader: VERT,
       fragmentShader: FRAG,
       uniforms: { ...uniforms, uSlice: { value: slice }, uKind: { value: kind } },
+      defines,
       transparent: true,
       depthWrite: false,
     });
@@ -108,8 +115,9 @@ export function makeCloudLayers(uniforms: Record<string, THREE.IUniform>, slices
     };
     g.add(mesh);
   };
-  for (let i = 0; i < slices; i++) add(LOW_R + i * LOW_STEP, slices === 1 ? 0 : i / (slices - 1), 0, 10 + i);
-  add(HIGH_R, 0, 1, 18);
+  const slices = q.cloudSlices;
+  for (let i = 0; i < slices; i++) add(LOW_R + i * LOW_STEP, slices === 1 ? 0.5 : i / (slices - 1), 0, 10 + i);
+  if (q.cirrus) add(HIGH_R, 0, 1, 18);
   return g;
 }
 
@@ -129,6 +137,7 @@ const rand = (a: number, b: number) => a + Math.random() * (b - a);
 /**
  * Погода: облачные слои вращаются вокруг своих наклонённых осей с разной скоростью, очаги погоды
  * живут 2–4 минуты и рождаются заново в другом месте. Снег — только в холодных широтах.
+ * Без очагов (вид «Низкий») облака просто плывут — это пара матриц в кадр.
  */
 export class Weather {
   private storms: Storm[] = [];
@@ -139,11 +148,14 @@ export class Weather {
   private qB = new THREE.Quaternion();
   private qC = new THREE.Quaternion();
   private m4 = new THREE.Matrix4();
+  private inv = new THREE.Quaternion();
+  private w = new THREE.Vector3();
+  private here = { type: 0 as StormType, strength: 0 };
   /** Сила ветра 0..1 для деревьев и осадков рядом с камерой. */
   wind = 0.3;
 
-  constructor(private u: Record<string, THREE.IUniform>) {
-    for (let i = 0; i < 6; i++) this.storms.push(this.spawn(i, -rand(0, 200)));
+  constructor(private u: Record<string, THREE.IUniform>, storms: boolean) {
+    if (storms) for (let i = 0; i < 6; i++) this.storms.push(this.spawn(i, -rand(0, 200)));
   }
 
   private spawn(i: number, now: number): Storm {
@@ -168,7 +180,7 @@ export class Weather {
     this.rot(this.qB, this.axisB, -t * 0.0032 + 1.7, u.uCloudRotB.value);
     this.rot(this.qC, this.axisC, t * 0.009 + 0.6, u.uCirrusRot.value);
     u.uCloudMix.value = 0.5 + 0.5 * Math.sin(t * 0.012);
-    const inv = this.qA.clone().invert(); // система облаков → мир
+    const inv = this.inv.copy(this.qA).invert(); // система облаков → мир
     let windSum = 0;
     this.storms.forEach((s, i) => {
       let age = t - s.born;
@@ -184,7 +196,7 @@ export class Weather {
       }
       s.flash *= Math.exp(-dt * 9);
       const flick = s.flash > 0.05 ? s.flash * (0.6 + 0.4 * Math.sin(t * 90)) : 0;
-      const w = s.dir.clone().applyQuaternion(inv);
+      const w = this.w.copy(s.dir).applyQuaternion(inv);
       (u.uStorm.value[i] as THREE.Vector4).set(w.x, w.y, w.z, s.cosR);
       (u.uStormInfo.value[i] as THREE.Vector4).set(s.type, strength, flick, 0);
       windSum += strength * (s.type === 1 ? 1 : 0.5);
@@ -194,13 +206,15 @@ export class Weather {
 
   /** Осадки в точке (мир): тип и сила — для частиц рядом с камерой. */
   at(dir: THREE.Vector3): { type: StormType; strength: number } {
-    let best = { type: 0 as StormType, strength: 0 };
-    for (let i = 0; i < 6; i++) {
+    const best = this.here;
+    best.type = 0;
+    best.strength = 0;
+    for (let i = 0; i < this.storms.length; i++) {
       const s = this.u.uStorm.value[i] as THREE.Vector4;
       const info = this.u.uStormInfo.value[i] as THREE.Vector4;
       const d = dir.x * s.x + dir.y * s.y + dir.z * s.z;
       const k = THREE.MathUtils.smoothstep(d, s.w, s.w + (1 - s.w) * 0.55) * info.y;
-      if (k > best.strength) best = { type: info.x as StormType, strength: k };
+      if (k > best.strength) (best.type = info.x as StormType), (best.strength = k);
     }
     return best;
   }
