@@ -9,10 +9,22 @@ import { NOISE, CUBE_DIR, COLOR } from './glsl';
 
 /** Генератор мира. Тот же код и для большой карты, и для маленькой процессорной — данные совпадают. */
 export const WORLD_FN = /* glsl */ `
+// Вулканы — в постоянных местах: на суше это одинокие конусы с кратером, в океане — вулканические острова.
+const vec3 VOLC0 = vec3(0.62, 0.18, 0.76);
+const vec3 VOLC1 = vec3(-0.71, 0.34, 0.61);
+const vec3 VOLC2 = vec3(0.12, -0.42, -0.9);
+const vec3 VOLC3 = vec3(-0.35, -0.12, -0.93);
+const vec3 VOLC4 = vec3(0.88, -0.3, -0.37);
+float volcano(vec3 p, vec3 c, float r) {
+  float d = acos(clamp(dot(p, normalize(c)), -1.0, 1.0)) / r;
+  float cone = pow(max(1.0 - d, 0.0), 1.7);
+  return cone - smoothstep(0.17, 0.05, d) * 0.45; // кратер на вершине
+}
 vec4 world(vec3 p) {
   // искривлённые координаты: материки не похожи на «пятна» шума
   vec3 w = vec3(fbmN(p * 1.4 + vec3(3.1, 0.0, 0.0), 4), fbmN(p * 1.4 + vec3(0.0, 7.7, 0.0), 4), fbmN(p * 1.4 + vec3(0.0, 0.0, 12.4), 4)) - 0.5;
   vec3 q = p + w * 0.42;
+  // мелкие детали (qs) — почти без искривления: сильно искривлённый мелкий шум вытягивается в «струи»
   vec3 qs = p + w * 0.06;
   float cont = (fbmN(q * 1.05 + 17.0, 4) - 0.5) * 2.0;
   cont += (fbmN(q * 4.2 + 5.0, 2) - 0.5) * 0.3;
@@ -24,36 +36,57 @@ vec4 world(vec3 p) {
   float belt = smoothstep(0.5, 0.66, fbmN(p * 1.15 + 31.0, 4));
   float rid = ridgedN(p * 2.9 + w * 0.12 + 9.0, 6); // хребты почти без закрутки — иначе выходят «мраморные» разводы
   float mount = pow(rid, 1.5) * belt * smoothstep(0.0, 0.22, L);
-  // мелкие детали (qs) — почти без искривления: сильно искривлённый мелкий шум вытягивается в «струи»
+  // широкие равнины: здесь нет ни холмов, ни мелких гряд — ровная низменность
+  float plain = smoothstep(0.47, 0.6, fbmN(p * 1.6 + 77.0, 3)) * (1.0 - belt) * inland;
+  float rough = 1.0 - plain * 0.9;
   float hills = fbmN(qs * 8.0 + 2.0, 5) - 0.5;
+  // холмистые края с округлыми вершинами — между равнинами и горами
+  float rolling = smoothstep(0.45, 0.62, fbmN(p * 2.1 + 23.0, 3)) * (1.0 - belt) * inland;
   float h = L * 1.25;
   // мелкие хребты: горы — «смятые» гряды с острыми гребнями, а не гладкие холмы
   float crumple = pow(ridgedN(qs * 11.0 + 6.0, 4), 2.0);
-  h += landW * (hills * 0.16 + mount * (0.8 + crumple * 0.6) + ridgedN(qs * 6.0 + 2.0, 4) * 0.08 * inland
-       + crumple * 0.12 * inland * smoothstep(0.35, 0.6, fbmN(p * 2.3 + 61.0, 3)));
+  h += landW * (hills * (0.16 + rolling * 0.22) * rough + mount * (0.8 + crumple * 0.6) + ridgedN(qs * 6.0 + 2.0, 4) * 0.08 * inland * rough
+       + crumple * 0.12 * inland * rough * smoothstep(0.35, 0.6, fbmN(p * 2.3 + 61.0, 3)));
+  h = mix(h, 0.035 + max(h, 0.0) * 0.18, plain * 0.85);
   // плато с уступами и каньонами
-  float plat = smoothstep(0.6, 0.68, fbmN(p * 2.0 + 51.0, 4)) * inland * (1.0 - belt * 0.8);
+  float plat = smoothstep(0.6, 0.68, fbmN(p * 2.0 + 51.0, 4)) * inland * (1.0 - belt * 0.8) * (1.0 - plain);
   float t = h * 5.0;
   float terr = (floor(t) + smoothstep(0.15, 0.85, fract(t))) / 5.0;
   h = mix(h, terr + 0.14, plat);
   float cn = abs(snoise(q * 4.5 + 13.0) + 0.25 * snoise(q * 13.0 + 3.0));
   float canyon = (1.0 - smoothstep(0.0, 0.07, cn)) * plat;
-  h -= canyon * 0.22;
+  h -= canyon * min(0.22, max(h - 0.03, 0.0) * 0.7); // каньон не прорезает плато до уровня моря
+  // озёра: сначала пологая котловина (берег — луг, а не обрыв), в середине — вода
+  float lakeN = fbmN(qs * 5.0 + 33.0, 4);
+  float lakeOk = smoothstep(0.1, 0.3, L) * (1.0 - belt) * (1.0 - plat) * (1.0 - smoothstep(0.3, 0.5, h));
+  h = mix(h, min(h, 0.03), smoothstep(0.6, 0.72, lakeN) * lakeOk);
+  float lake = smoothstep(0.72, 0.78, lakeN) * lakeOk;
+  h = mix(h, -0.05, lake);
   // архипелаги на мелководье
   float isl = smoothstep(0.66, 0.84, fbmN(p * 7.0 + 4.0, 5)) * smoothstep(-0.28, -0.03, L) * (1.0 - landW);
   h += isl * 0.34;
   // подводные хребты
   h += (1.0 - landW) * (ridgedN(p * 3.0 + 40.0, 4) - 0.45) * 0.16;
-  // влажность: у берегов и на равнинах выше, за горами — «дождевая тень»
+  float v = volcano(p, VOLC0, 0.07) + volcano(p, VOLC1, 0.06) + volcano(p, VOLC2, 0.075) + volcano(p, VOLC3, 0.05) + volcano(p, VOLC4, 0.065);
+  h = max(h, -0.25) + v * (0.95 + crumple * 0.25);
+  // влажность: у берегов и на равнинах выше, за горами — «дождевая тень»; влажный пояс у экватора,
+  // сухие субтропики (там пустыни)
+  float lat = abs(p.y);
   float coastal = 1.0 - smoothstep(0.0, 0.3, L);
-  float m = fbmN(p * 1.7 + 71.0, 6) + coastal * 0.22 - smoothstep(0.25, 0.8, h) * 0.22;
-  m = clamp((m - 0.28) * 1.7, 0.0, 1.0);
+  float m = fbmN(p * 1.7 + 71.0, 6) + coastal * 0.2 - smoothstep(0.25, 0.8, h) * 0.2
+          + 0.16 * exp(-lat * lat * 45.0) - 0.2 * exp(-pow((lat - 0.38) * 6.0, 2.0)) + lake * 0.3;
+  m = clamp((m - 0.26) * 1.6, 0.0, 1.0);
   // температура: широта, высота, немного шума — снег на пиках и полярные шапки
-  float temp = 1.0 - pow(abs(p.y), 1.6) * 1.3 - max(h, 0.0) * 0.8 + (fbmN(p * 2.4 + 90.0, 4) - 0.5) * 0.45;
-  // реки: извилистые нулевые линии шума, только на суше и в низинах
+  float temp = 1.0 - pow(lat, 1.6) * 1.3 - max(h, 0.0) * 0.8 + (fbmN(p * 2.4 + 90.0, 4) - 0.5) * 0.45;
+  // реки: извилистые нулевые линии шума, только на суше и в низинах. Нулевые линии бывают замкнутыми —
+  // второй шум рвёт их на отрезки, у реки есть начало. Вода — узкая полоса, долина вокруг — широкая и пологая
+  // (иначе выходит траншея с отвесными тёмными стенками).
   float rn = abs(snoise(q * 3.0 + 21.0) + 0.32 * snoise(q * 9.0 + 5.0));
-  float river = (1.0 - smoothstep(0.0, 0.028, rn)) * smoothstep(0.0, 0.035, L) * (1.0 - smoothstep(0.32, 0.55, h)) * smoothstep(0.28, 0.5, m) * (1.0 - plat * 0.6);
-  h = mix(h, min(h, 0.01 + max(h, 0.0) * 0.25), river * 0.92);
+  float riverOk = smoothstep(0.0, 0.035, L) * (1.0 - smoothstep(0.32, 0.55, h)) * smoothstep(0.28, 0.5, m) * (1.0 - plat * 0.6) * (1.0 - lake)
+                * smoothstep(0.4, 0.52, fbmN(p * 2.6 + 19.0, 3));
+  float valley = (1.0 - smoothstep(0.0, 0.16, rn)) * riverOk;
+  float river = (1.0 - smoothstep(0.0, 0.028, rn)) * riverOk;
+  h = mix(h, min(h, 0.012 + max(h, 0.0) * 0.4), valley * 0.75);
   return vec4(clamp(h, -1.0, 1.2), m, temp, river);
 }
 `;
@@ -144,11 +177,10 @@ export class CpuWorld {
     const y = Math.min(N - 1.001, Math.max(0, ((tc / ma + 1) / 2) * N - 0.5));
     const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
     const buf = this.faces[face];
-    for (let c = 0; c < 4; c++) {
-      const at = (xx: number, yy: number) => buf[(yy * N + xx) * 4 + c];
-      const v = (at(x0, y0) * (1 - fx) + at(x0 + 1, y0) * fx) * (1 - fy) + (at(x0, y0 + 1) * (1 - fx) + at(x0 + 1, y0 + 1) * fx) * fy;
-      out[c] = v / 255;
-    }
+    // билинейно, без замыканий и массивов: функцию зовут тысячи раз за кадр, пока растут леса
+    const i00 = (y0 * N + x0) * 4, i10 = i00 + 4, i01 = i00 + N * 4, i11 = i01 + 4;
+    const w00 = ((1 - fx) * (1 - fy)) / 255, w10 = (fx * (1 - fy)) / 255, w01 = ((1 - fx) * fy) / 255, w11 = (fx * fy) / 255;
+    for (let c = 0; c < 4; c++) out[c] = buf[i00 + c] * w00 + buf[i10 + c] * w10 + buf[i01 + c] * w01 + buf[i11 + c] * w11;
     out[0] = out[0] * 2.4 - 1.2;
     out[2] = out[2] * 2.5 - 1.0;
     return out;

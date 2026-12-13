@@ -6,7 +6,7 @@ import { readFile, writeFile, rename, mkdir, stat, open } from 'node:fs/promises
 import { join, extname, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  createWorld, reviveWorld, viewFor, captureNeutral, guess, answerPending, editAnswer, setBankHidden, setLook, newsDigest, expireAwaiting,
+  createWorld, reviveWorld, viewFor, captureNeutral, guess, answerPending, editAnswer, setBankHidden, setLook, planetSummary, expireAwaiting,
   GameError,
 } from './shared/game.mjs';
 
@@ -35,8 +35,8 @@ const TELEGRAM_API = process.env.TELEGRAM_API ?? 'https://api.telegram.org';
 let botUsername = '';
 // Подпись initData старше суток не принимаем: утёкшая строка не должна давать ходить за игрока вечно.
 const INIT_DATA_TTL_S = 24 * 3600;
-// Часовые пояса игроков: время в журнале «Отправить в чат».
-const PLAYER_TZ = { pupu: 'Asia/Tashkent', denko: 'Asia/Jerusalem' };
+// Команды бота, на которые он присылает ссылку на мини приложение.
+const APP_COMMANDS = ['start', 'planet', 'app'];
 
 let hearts = 0;
 let saveTimer = null;
@@ -191,15 +191,10 @@ function appLink() {
     : `https://t.me/${botUsername}?startapp`;
 }
 
-// Сообщение, которое уходит в чат: картинка, подпись и кнопка, открывающая мини приложение.
-// Журнал новостей прикладываем только для Пупу и Денко: инлайн-режим бота доступен любому пользователю Telegram.
-function shareResult(id, player) {
-  const withNews = player !== null;
+// Сообщение, которое уходит в чат: картинка, счёт секторов прямо сейчас и кнопка, открывающая мини приложение.
+// Счёт и так виден любому гостю планеты, поэтому одинаков для всех (инлайн-режим доступен любому в Telegram).
+function shareResult(id) {
   const image = `${PUBLIC_URL}/share.jpg`;
-  // Подпись к фото в Telegram — до 1024 символов.
-  const caption = withNews
-    ? `🪐 PurpuWorld — новости планеты\n${newsDigest(world, { max: 950, tz: PLAYER_TZ[player] })}`.slice(0, 1024)
-    : '🪐 PurpuWorld — планета для двоих';
   return {
     type: 'photo',
     id,
@@ -208,31 +203,54 @@ function shareResult(id, player) {
     photo_width: 1280,
     photo_height: 720,
     title: 'PurpuWorld',
-    description: 'Отправить мини приложение в чат',
-    caption,
+    description: 'Планета сейчас: счёт секторов',
+    caption: `🪐 PurpuWorld — планета сейчас\n\n${planetSummary(world)}`,
     // web_app-кнопки работают только в личке с ботом, поэтому в других чатах — ссылка на мини приложение.
     reply_markup: { inline_keyboard: [[{ text: 'Открыть 💜', url: appLink() }]] },
   };
 }
 
+// Ответ на /start, /planet, /app: ссылка на мини приложение. В личке — кнопка, открывающая его прямо в Telegram,
+// в группах такие кнопки запрещены — там обычная ссылка.
+function appMessage(chat) {
+  const link = appLink();
+  const button = chat.type === 'private'
+    ? { text: 'Открыть планету 🪐', web_app: { url: PUBLIC_URL } }
+    : { text: 'Открыть планету 🪐', url: link };
+  return {
+    method: 'sendMessage',
+    chat_id: chat.id,
+    text: `🪐 PurpuWorld — планета для двоих\n\n${planetSummary(world)}\n\nСсылка: ${link}`,
+    link_preview_options: { is_disabled: true },
+    reply_markup: { inline_keyboard: [[button]] },
+  };
+}
+
+/** «/planet» или «/planet@имя_бота» (в группах команды приходят с именем). */
+function commandOf(text) {
+  const m = /^\/([a-z_]+)(?:@(\w+))?(?:\s|$)/i.exec(String(text ?? ''));
+  if (!m || (m[2] && m[2].toLowerCase() !== botUsername.toLowerCase())) return null;
+  return m[1].toLowerCase();
+}
+
 async function setupBot() {
-  if (!BOT_TOKEN) return console.log('BOT_TOKEN not set: inline mode and sharing are off');
+  if (!BOT_TOKEN) return console.log('BOT_TOKEN not set: inline mode, sharing and bot commands are off');
   const me = await botApi('getMe', {});
   botUsername = me.username;
   console.log(`bot: @${botUsername}, app link: ${appLink()}`);
   if (!PUBLIC_URL) return console.log('PUBLIC_URL not set: webhook not configured');
+  // Меню команд и кнопка «Планета» слева от поля ввода в личке с ботом — открывает мини приложение.
+  await botApi('setMyCommands', { commands: [{ command: 'planet', description: 'Ссылка на планету' }] });
+  await botApi('setChatMenuButton', { menu_button: { type: 'web_app', text: 'Планета', web_app: { url: PUBLIC_URL } } });
   const url = `${PUBLIC_URL}/telegram/webhook`;
+  const updates = ['inline_query', 'message'];
   const info = await botApi('getWebhookInfo', {});
-  if (info.url === url && info.allowed_updates?.includes('inline_query')) return console.log('webhook ok');
-  await botApi('setWebhook', {
-    url,
-    secret_token: WEBHOOK_SECRET,
-    allowed_updates: ['inline_query'],
-  });
+  if (info.url === url && updates.every((u) => info.allowed_updates?.includes(u))) return console.log('webhook ok');
+  await botApi('setWebhook', { url, secret_token: WEBHOOK_SECRET, allowed_updates: updates });
   console.log('webhook set');
 }
 
-// Запросы от Telegram: отвечаем на инлайн-запрос «@бот» карточкой мини приложения.
+// Запросы от Telegram: инлайн-запрос «@бот» — карточка планеты, команды — ссылка на мини приложение.
 async function handleWebhook(req, res) {
   const given = Buffer.from(req.headers['x-telegram-bot-api-secret-token'] ?? '');
   const expected = Buffer.from(WEBHOOK_SECRET);
@@ -245,16 +263,18 @@ async function handleWebhook(req, res) {
   } catch {
     return res.writeHead(400).end();
   }
-  if (update.inline_query && botUsername && PUBLIC_URL) {
-    // Ответ прямо в теле ответа на вебхук — без лишнего запроса к Bot API.
+  if (!botUsername || !PUBLIC_URL) return res.writeHead(200).end();
+  // Ответ прямо в теле ответа на вебхук — без лишнего запроса к Bot API.
+  if (update.inline_query) {
     return sendJson(res, 200, {
       method: 'answerInlineQuery',
       inline_query_id: update.inline_query.id,
-      results: [shareResult('purpuworld', playerById(update.inline_query.from?.id))],
+      results: [shareResult('purpuworld')],
       cache_time: 0,
-      is_personal: true,
     });
   }
+  const msg = update.message;
+  if (msg?.chat && APP_COMMANDS.includes(commandOf(msg.text))) return sendJson(res, 200, appMessage(msg.chat));
   res.writeHead(200).end();
 }
 
@@ -279,7 +299,7 @@ async function handleShare(req, res) {
 
   const prepared = await botApi('savePreparedInlineMessage', {
     user_id: userId,
-    result: shareResult(randomUUID(), playerById(userId)),
+    result: shareResult(randomUUID()),
     allow_user_chats: true,
     allow_group_chats: true,
     allow_channel_chats: true,

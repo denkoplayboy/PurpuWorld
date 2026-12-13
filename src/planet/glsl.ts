@@ -136,19 +136,23 @@ uniform float uCloudMix;
 uniform float uCloudCover;
 uniform vec4 uStorm[6];      // xyz — центр, w — угловой радиус (cos)
 uniform vec4 uStormInfo[6];  // x — тип (0 дождь, 1 гроза, 2 снег), y — сила 0..1, z — вспышка молнии 0..1
-// Влияние очагов погоды в точке: x — дождь/гроза, y — снег, z — вспышка, w — гроза.
+// Влияние очагов погоды в точке: x — дождь/гроза, y — снег, z — вспышка, w — гроза. Без WEATHER (вид
+// «Низкий») погоды нет совсем — и цикл не считается.
 vec4 weatherAt(vec3 p) {
   vec4 w = vec4(0.0);
+#ifdef WEATHER
   for (int i = 0; i < 6; i++) {
     float k = smoothstep(uStorm[i].w, mix(uStorm[i].w, 1.0, 0.55), dot(p, uStorm[i].xyz)) * uStormInfo[i].y;
     float type = uStormInfo[i].x;
     if (type < 1.5) w.x = max(w.x, k); else w.y = max(w.y, k);
     if (type > 0.5 && type < 1.5) { w.w = max(w.w, k); w.z = max(w.z, k * uStormInfo[i].z); }
   }
+#endif
   return w;
 }
 // Плотность нижнего (кучевого) слоя. lift — насколько выше по слою: верх облака уже основания.
-float cloudLow(vec3 p, float lift, out float storm) {
+// fine — рваная кромка (мелкий шум); для луча к солнцу и для теней она не нужна.
+float cloudLow(vec3 p, float lift, bool fine, out float storm) {
   vec4 a = texture(uCloud, uCloudRotA * p);
   vec4 b = texture(uCloud, uCloudRotB * p);
   float base = mix(a.r, b.r, uCloudMix);
@@ -160,12 +164,21 @@ float cloudLow(vec3 p, float lift, out float storm) {
   storm = w.w;
   float cover = uCloudCover + climate + (mix(a.a, b.a, 0.5) - 0.5) * 0.55 + max(w.x, w.y) * 0.28;
   float th = 1.0 - cover + lift * 0.13;
-  // «цветная капуста»: мелкий шум в системе облаков подъедает края — кромка рваная и чёткая, без мыла
-  vec3 q = uCloudRotA * p;
-  float ero = vnoise(q * 70.0) * 0.6 + vnoise(q * 165.0) * 0.4;
   float v = base - detail * 0.16 + 0.07;
-  float edge = 1.0 - smoothstep(th, th + 0.22, v);
-  v -= (1.0 - ero) * 0.13 * edge;
+#ifdef CLOUD_ERODE
+  if (fine) {
+    // «цветная капуста»: мелкий шум в системе облаков подъедает края — кромка рваная и чёткая, без мыла
+    vec3 q = uCloudRotA * p;
+    float ero = vnoise(q * 70.0) * 0.6 + vnoise(q * 165.0) * 0.4;
+    float edge = 1.0 - smoothstep(th, th + 0.22, v);
+    v -= (1.0 - ero) * 0.13 * edge;
+  }
+#endif
   return smoothstep(th, th + 0.09, v);
+}
+// Тень облаков на поверхности: та же форма слоя, но без рваной кромки.
+float cloudShadow(vec3 p) {
+  float st;
+  return cloudLow(p, 0.0, false, st);
 }
 `;

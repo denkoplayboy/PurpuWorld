@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createWorld, captureNeutral, guess, answerPending, viewFor, matches, normalize, parseAnswer,
-  NEUTRAL_LIMIT, LOCK_MS, BLOCK_MS, SECTOR_COUNT, GameError, reviveWorld, newsDigest, setLook, expireAwaiting,
+  NEUTRAL_LIMIT, LOCK_MS, BLOCK_MS, SECTOR_COUNT, GameError, reviveWorld, planetSummary, setLook, expireAwaiting,
   editAnswer, setBankHidden,
 } from '../shared/game.mjs';
 import { BANK, THEMES, genderize } from '../shared/questions.mjs';
@@ -133,7 +133,7 @@ test('случайная игра сохраняет инварианты', () =
   // сохранение и загрузка не теряют данных
   const back = reviveWorld(JSON.parse(JSON.stringify(w)));
   assert.deepEqual(back, w);
-  assert.ok(newsDigest(w).length <= 1000);
+  assert.ok(planetSummary(w).length <= 200);
 });
 
 test('настройки цвета и стиля проверяются', () => {
@@ -157,7 +157,7 @@ test('не ответил за сутки после отвоевания — с
   assert.equal(s.awaiting, null);
   assert.equal(s.memories.length, 1);
   assert.equal(code(() => captureNeutral(w, 'pupu', 3, { question: { custom: 'Ещё?' }, answer: 'да' }, t1 + LOCK_MS)), 'ok');
-  assert.ok(!JSON.stringify(newsDigest(w)).includes('синий'));
+  assert.ok(!planetSummary(w).includes('синий'));
 });
 
 test('нестроковые поля и темы из прототипа отклоняются', () => {
@@ -187,7 +187,7 @@ test('свой ответ можно изменить: у соперника п�
   assert.equal(guess(w, 'denko', 4, 'какао', t).correct, false);
   assert.equal(guess(w, 'denko', 4, 'глинт', t).correct, true);
   assert.ok(!JSON.stringify(viewFor(w, 'denko', t).news).includes('Глинтвейн'));
-  assert.ok(!newsDigest(w).toLowerCase().includes('глинтвейн'));
+  assert.ok(!planetSummary(w).toLowerCase().includes('глинтвейн'));
   // пока новый владелец не ответил, менять нечего
   assert.equal(code(() => editAnswer(w, 'denko', 4, 'y', t)), 'not_yours');
 });
@@ -222,4 +222,17 @@ test('банк вопросов: уникальные id подряд, изве�
     for (const p of ['pupu', 'denko']) assert.ok(!/[{}|]/.test(genderize(q.text, p)), q.text);
   });
   assert.equal(new Set(BANK.map((q) => q.text)).size, BANK.length);
+});
+
+test('сводка для «Отправить в чат» — только счёт секторов', () => {
+  const w = createWorld();
+  assert.equal(planetSummary(w), `💜 Пупу — 0 секторов\n💚 Денко — 0 секторов\n⚪ Свободно — ${SECTOR_COUNT} из ${SECTOR_COUNT}`);
+  captureNeutral(w, 'pupu', 0, { question: { custom: 'Любимый город?' }, answer: 'Самарканд' }, T0);
+  captureNeutral(w, 'denko', 1, { question: { custom: 'Любимый чай?' }, answer: 'пуэр' }, T0);
+  captureNeutral(w, 'denko', 2, { question: { custom: 'Любимое море?' }, answer: 'Красное' }, T0);
+  const text = planetSummary(w);
+  assert.match(text, /Пупу — 1 сектор\n/);
+  assert.match(text, /Денко — 2 сектора\n/);
+  assert.match(text, /Свободно — 119 из 122/);
+  for (const secret of ['Самарканд', 'пуэр', 'Красное', 'город']) assert.ok(!text.includes(secret));
 });

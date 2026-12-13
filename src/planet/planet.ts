@@ -2,7 +2,8 @@
 //   bake.ts        — процедурный мир в кубических картах (рельеф, влажность, температура, реки, облака, небо);
 //   terrain.ts     — поверхность: LOD-квадродерево патчей поверх 122 секторов, PBR-шейдер суши и воды;
 //   clouds.ts      — слои облаков и очаги погоды; atmosphere.ts — рассеяние света; space.ts — космос;
-//   life.ts        — леса, камни, деревни, монолиты, птицы, осадки; buildings.ts — постройки-воспоминания.
+//   life.ts        — растения, камни, животные, птицы, деревни, монолиты, осадки; buildings.ts — постройки-воспоминания.
+//   quality.ts     — два вида планеты («Высокий» и «Низкий») и адаптивное разрешение.
 // Свет «привязан» к камере: как ни крути планету, день — это освещённая сторона перед глазами.
 // Публичный интерфейс прежний: main.ts о новой графике ничего не знает.
 import * as THREE from 'three';
@@ -36,6 +37,9 @@ const DIST_START = 3.6; // планета чуть больше экрана т�
 const DIST_MIN = 1.03; // почти у самой земли (камера ещё и не опускается ниже гор)
 const DIST_MAX = 7.5; // целиком видна даже на узком телефоне
 const BUILDING_SCALE = 0.05;
+const SUNSET = new THREE.Color(1, 0.58, 0.36);
+const SUN_GOLD = new THREE.Color('#ffc08a');
+const SUN_WHITE = new THREE.Color('#fff4e6');
 
 export class PlanetView {
   readonly cells: Cell[];
@@ -74,13 +78,15 @@ export class PlanetView {
   private dataReady = false;
   private viewH = 1;
   private frameMs = 16;
+  private tmp = new THREE.Vector3();
+  private weatherAt = (d: THREE.Vector3) => this.weather.at(d);
 
   constructor(private host: HTMLElement) {
     this.cells = buildGrid();
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
-    const choice = savedChoice();
-    this.quality = PRESETS[choice === 'auto' ? detectQuality(this.renderer.getContext()) : choice];
+    // вид выбирается до создания рендерера: от него зависит сглаживание
+    this.quality = PRESETS[savedChoice() ?? detectQuality()];
     const q = this.quality;
+    this.renderer = new THREE.WebGLRenderer({ antialias: q.antialias, alpha: false, powerPreference: 'high-performance' });
     this.governor = new FrameGovernor(q, (dpr) => {
       this.renderer.setPixelRatio(dpr);
       this.resize();
@@ -119,10 +125,10 @@ export class PlanetView {
     this.u.uCloud.value = this.bake.cloud.texture;
 
     this.terrain = new Terrain(this.cells, q, this.u);
-    this.clouds = makeCloudLayers(this.u, q.cloudSlices, q.name === 'low' ? 96 : 144);
+    this.clouds = makeCloudLayers(this.u, q);
     this.atmo = makeAtmosphere(this.u, q.atmoSteps);
-    this.space = new Space(this.bake.sky.texture, q.stars);
-    this.weather = new Weather(this.u);
+    this.space = new Space(this.bake.sky.texture, q.stars, q.animated);
+    this.weather = new Weather(this.u, q.animated);
     for (const o of [this.terrain.mesh, this.clouds, this.atmo]) o.visible = false;
     this.scene.add(this.space.group, this.terrain.mesh, this.clouds, this.atmo, this.sun, this.hemi, this.buildings);
 
@@ -168,12 +174,30 @@ export class PlanetView {
     if (!this.cpu) return;
     const cpu = this.cpu;
     this.controls.surfaceRadius = (d) => 1 + AMP * Math.max(0, cpu.height(d));
-    this.life = new Life(cpu, this.u, this.quality.trees, this.quality.rain);
+    this.life = new Life(cpu, this.u, this.quality);
     this.scene.add(this.life.group);
     this.life.sites.forEach((s, i) => (this.u.uSites.value[i] as THREE.Vector4).set(s.dir.x, s.dir.y, s.dir.z, Math.cos(s.size * 1.6)));
     // постройки-воспоминания встают на рельеф
     this.memoryKey = '';
     this.setMemories(this.pins);
+    this.precompile();
+  }
+
+  /**
+   * Шейдеры собираются заранее, а не в тот кадр, когда объект впервые попал в кадр: иначе при первом
+   * приближении к земле (леса, животные, дождь) планета на миг замирает. three компилирует только видимое —
+   * поэтому на время сборки показываем всё.
+   */
+  private precompile(): void {
+    const hidden: THREE.Object3D[] = [];
+    this.scene.traverse((o) => {
+      if (!o.visible) {
+        hidden.push(o);
+        o.visible = true;
+      }
+    });
+    this.renderer.compileAsync(this.scene, this.camera).catch(() => {});
+    for (const o of hidden) o.visible = false;
   }
 
   setSky(day: number, gold: number): void {
@@ -347,6 +371,7 @@ export class PlanetView {
       frameMs: +this.frameMs.toFixed(1),
       patches: this.terrain.stats.patches,
       terrainTris: Math.round(this.terrain.stats.triangles),
+      ...this.life?.stats(),
       drawCalls: info.render.calls,
       triangles: info.render.triangles,
       textures: info.memory.textures,
@@ -433,12 +458,15 @@ export class PlanetView {
     if (this.bake.pending) this.bake.step();
 
     this.controls.update(dt);
-    const alt = this.controls.dist - this.surfaceR(this.camera.position.clone().normalize());
-    // ближняя плоскость следует за высотой: у земли нужна точность, с орбиты — дальность
+    const alt = this.controls.dist - this.surfaceR(this.tmp.copy(this.camera.position).normalize());
+    // Ближняя плоскость следует за высотой: у земли нужна точность, с орбиты — дальность. Дальняя — всегда
+    // за обратной стороной планеты с атмосферой: при отдалении она обязана ехать следом, иначе планета
+    // «стирается» с краёв.
     const near = THREE.MathUtils.clamp(alt * 0.25, 0.0004, 0.05);
-    if (Math.abs(near - this.camera.near) > this.camera.near * 0.1) {
+    const far = this.controls.dist + 2.5;
+    if (Math.abs(near - this.camera.near) > this.camera.near * 0.1 || Math.abs(far - this.camera.far) > 0.02) {
       this.camera.near = near;
-      this.camera.far = this.controls.dist + 3;
+      this.camera.far = far;
       this.camera.updateProjectionMatrix();
     }
 
@@ -446,29 +474,25 @@ export class PlanetView {
     const { day, gold } = this.sky;
     const thetaDay = THREE.MathUtils.lerp(0.22, 0.42, gold) * Math.PI;
     const theta = THREE.MathUtils.lerp(0.96 * Math.PI, thetaDay, Math.sqrt(day));
-    const local = new THREE.Vector3(-Math.sin(theta), 0.38, Math.cos(theta)).normalize();
     // у поверхности камера наклонена — солнце берём от «орбитальной» ориентации, чтобы свет не скакал
-    const sunW = local.applyQuaternion(this.controls.q);
+    const sunW = this.tmp.set(-Math.sin(theta), 0.38, Math.cos(theta)).normalize().applyQuaternion(this.controls.q);
     const u = this.u;
     u.uSun.value.copy(sunW);
     u.uDay.value = day;
     u.uGold.value = gold;
     u.uTime.value = t;
     u.uFog.value = 0.3 + 0.7 * gold;
-    (u.uSunColor.value as THREE.Color).setRGB(1, 0.96, 0.9).lerp(new THREE.Color(1, 0.58, 0.36), gold * 0.8);
+    (u.uSunColor.value as THREE.Color).setRGB(1, 0.96, 0.9).lerp(SUNSET, gold * 0.8);
     this.sun.position.copy(sunW).multiplyScalar(5);
     this.sun.intensity = 0.25 + 2.2 * Math.max(0, day * 0.9 + 0.1);
-    this.sun.color.set(gold > 0.01 ? '#ffc08a' : '#fff4e6').lerp(new THREE.Color('#fff4e6'), 1 - gold);
+    this.sun.color.copy(SUN_GOLD).lerp(SUN_WHITE, 1 - gold);
     this.hemi.intensity = 0.35 + 0.45 * day;
     setNight(1 - day);
     for (const f of this.ticks) f(t);
 
     this.weather.update(t, dt);
     this.terrain.update(this.camera, this.viewH);
-    if (this.life) {
-      const focus = this.rayHit(new THREE.Vector2(0, 0)) ?? this.camera.position.clone().normalize();
-      this.life.update(focus, alt, t, this.weather.at(focus), this.weather.wind);
-    }
+    this.life?.update(this.camera, alt, this.weather.wind, this.weatherAt);
     this.space.update(t, this.renderer.getPixelRatio());
     this.renderer.render(this.scene, this.camera);
   };

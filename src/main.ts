@@ -1,6 +1,6 @@
 import './style.css';
 import { PlanetView, styleCode, type CellPaint, type MemoryPin } from './planet/planet';
-import { savedChoice, saveChoice, type QualityChoice } from './planet/quality';
+import { saveChoice, type QualityName } from './planet/quality';
 import { fetchWorld, act, ApiError, insideTelegram, devAs, setDevAs, type Player, type WorldView, type SectorView, type Memory } from './api';
 import { hourIn, skyAt, TIMEZONES } from './daynight';
 import { setupHearts, heartsVisible } from './hearts';
@@ -639,7 +639,7 @@ function setMode(m: typeof mode): void {
 }
 
 const STYLE_LABEL = Object.fromEntries(STYLES);
-const QUALITY_LABEL: Record<QualityChoice, string> = { auto: 'Авто', low: 'Экономно', mid: 'Среднее', high: 'Высокое' };
+const QUALITY_LABEL: Record<QualityName, string> = { high: 'Высокий', low: 'Низкий' };
 
 function renderSettings(): void {
   const el = $('settings-body');
@@ -667,13 +667,13 @@ function renderSettings(): void {
     html += `<p class="muted">Настройки доступны Пупу и Денко.</p>`;
   }
   // Вид планеты — у каждого на своём устройстве, сохраняется сразу (без «Готово»): это не общая карта.
-  const q = savedChoice();
+  const q = planet.quality.name;
   const auto = planet.autoRotate;
   html += `<h3 class="panel__sub">Планета на этом устройстве</h3>
     <div class="chips"><button type="button" class="pill ${auto ? 'is-on' : ''}" data-rotate="1" aria-pressed="${auto}">Авто-вращение</button></div>
-    <h3 class="panel__sub">Качество графики <small class="muted">· сейчас ${QUALITY_LABEL[planet.quality.name]}</small></h3>
-    <div class="chips">${(Object.keys(QUALITY_LABEL) as QualityChoice[]).map((k) => `<button type="button" class="pill ${k === q ? 'is-on' : ''}" data-quality="${k}" aria-pressed="${k === q}">${QUALITY_LABEL[k]}</button>`).join('')}</div>
-    <p class="muted small">«Авто» подбирает по устройству. Если телефон греется или планета дёргается — «Экономно».</p>`;
+    <h3 class="panel__sub">Внешний вид</h3>
+    <div class="chips">${(Object.keys(QUALITY_LABEL) as QualityName[]).map((k) => `<button type="button" class="pill ${k === q ? 'is-on' : ''}" data-quality="${k}" aria-pressed="${k === q}">${QUALITY_LABEL[k]}</button>`).join('')}</div>
+    <p class="muted small">«Высокий» — животные, птицы, погода и живая вода. «Низкий» — проще и спокойнее: для слабого телефона или если он греется.</p>`;
   if (!insideTelegram) {
     // Только для отладки в обычном браузере: выбрать игрока и время.
     const as = devAs();
@@ -758,8 +758,8 @@ function setupSettings(): void {
       t.setAttribute('aria-pressed', String(planet.autoRotate));
     }
     if (t.dataset.quality) {
-      const v = t.dataset.quality as QualityChoice;
-      if (v === savedChoice()) return;
+      const v = t.dataset.quality as QualityName;
+      if (v === planet.quality.name) return;
       saveChoice(v);
       // мир пересобирается под новый пресет (размеры карт, бюджет патчей) — проще и надёжнее перезапуском
       toast('Перезапускаю планету…');
