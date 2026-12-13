@@ -91,6 +91,13 @@ button {
 .scene canvas {
   display: block;
   touch-action: none;
+  opacity: 0;
+  transition: opacity 0.9s ease-out;
+}
+
+/* мир запекается ~1–3 с: пока его нет, видно css-небо, потом планета проявляется */
+.scene.is-ready canvas {
+  opacity: 1;
 }
 
 /* ───────── стекло ───────── */

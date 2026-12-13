@@ -7,6 +7,18 @@ import * as THREE from 'three';
 const Z = new THREE.Vector3(0, 0, 1);
 const INERTIA_DECAY = 4.5; // как быстро гаснет докрутка после отпускания, 1/с
 const ZOOM_EASE = 12; // плавность приближения кнопками и колесом, 1/с
+const X = new THREE.Vector3(1, 0, 0);
+const Y = new THREE.Vector3(0, 1, 0);
+const AUTO_SPEED = 0.03; // авто-вращение, рад/с: оборот примерно за 3.5 минуты
+const AUTO_IDLE = 5; // через сколько секунд после касания авто-вращение возвращается
+
+/**
+ * Наклон взгляда у поверхности: с орбиты камера смотрит в центр планеты, а при приближении плавно
+ * поднимает взгляд к горизонту — видно рельеф сбоку, дымку и облака на горизонте.
+ */
+export function tiltFor(dist: number): number {
+  return (1 - THREE.MathUtils.smoothstep(dist, 1.06, 1.5)) * 1.0;
+}
 
 export class GlobeControls {
   /** Поворот камеры вокруг центра планеты; камера смотрит в центр. */
@@ -17,12 +29,19 @@ export class GlobeControls {
   onStart: () => void = () => {};
 
   private pointers = new Map<number, { x: number; y: number }>();
-  private pinch: { spread: number; dist: number } | null = null;
+  private pinch: { spread: number; alt: number } | null = null;
   private velocity = new THREE.Vector3(); // ось в системе камеры × угловая скорость, рад/с
   private lastMoveAt = 0;
   private fly: { from: THREE.Quaternion; to: THREE.Quaternion; t: number; time: number } | null = null;
   private tmpQ = new THREE.Quaternion();
   private tmpV = new THREE.Vector3();
+  private idle = AUTO_IDLE;
+  /** Авто-вращение включено в настройках. */
+  autoRotate = true;
+  /** Временно не вращать сами (выбран сектор). */
+  hold = false;
+  /** Радиус поверхности под точкой (с рельефом) — камера не опускается под горы. */
+  surfaceRadius: (dir: THREE.Vector3) => number = () => 1;
 
   constructor(
     private camera: THREE.PerspectiveCamera,
@@ -52,6 +71,12 @@ export class GlobeControls {
     this.apply();
   }
 
+  /** Приблизить/отдалить: высота над поверхностью умножается на k. */
+  zoomAlt(k: number): void {
+    this.idle = 0;
+    this.setDistance(1 + (this.targetDist - 1) * k, true);
+  }
+
   get goalDistance(): number {
     return this.targetDist;
   }
@@ -79,7 +104,16 @@ export class GlobeControls {
         this.rotateLocal(this.tmpV.copy(this.velocity).divideScalar(speed), speed * dt);
         this.velocity.multiplyScalar(Math.exp(-INERTIA_DECAY * dt));
       }
+      this.idle += dt;
+      // Авто-вращение: планета медленно поворачивается вокруг своей оси, плавно разгоняясь после касания.
+      if (this.autoRotate && !this.hold && this.idle > AUTO_IDLE) {
+        const ramp = Math.min(1, (this.idle - AUTO_IDLE) / 3);
+        this.q.premultiply(this.tmpQ.setFromAxisAngle(Y, -AUTO_SPEED * ramp * dt * Math.min(1, (this.dist - 1) / 0.6))).normalize();
+      }
     }
+    // не ниже гор под камерой
+    const floor = this.surfaceRadius(this.tmpV.copy(Z).applyQuaternion(this.q)) + 0.014;
+    if (this.targetDist < floor) this.targetDist = floor;
     if (Math.abs(this.dist - this.targetDist) > 1e-4) {
       this.dist += (this.targetDist - this.dist) * (1 - Math.exp(-ZOOM_EASE * dt));
     }
@@ -87,8 +121,17 @@ export class GlobeControls {
   }
 
   private apply(): void {
-    this.camera.position.copy(Z).applyQuaternion(this.q).multiplyScalar(this.dist);
-    this.camera.quaternion.copy(this.q);
+    GlobeControls.pose(this.q, this.dist, this.camera.position, this.camera.quaternion);
+  }
+
+  /** Положение и поворот камеры для ориентации q на расстоянии dist (с наклоном у поверхности). */
+  static pose(q: THREE.Quaternion, dist: number, pos: THREE.Vector3, quat: THREE.Quaternion): void {
+    pos.copy(Z).applyQuaternion(q).multiplyScalar(dist);
+    quat.copy(q).multiply(new THREE.Quaternion().setFromAxisAngle(X, tiltFor(dist)));
+  }
+
+  get interacting(): boolean {
+    return this.pointers.size > 0 || this.idle < 0.6;
   }
 
   /** Поворот вокруг оси, заданной в системе камеры. */
@@ -100,7 +143,9 @@ export class GlobeControls {
   private radPerPx(): number {
     const h = this.el.clientHeight || innerHeight;
     const fov = THREE.MathUtils.degToRad(this.camera.fov);
-    return (2 * Math.tan(fov / 2) * Math.max(this.dist - 1, 0.28)) / h;
+    // у поверхности взгляд наклонён к горизонту — земля под пальцем дальше, чем высота камеры
+    const alt = (this.dist - 1) * (1 + tiltFor(this.dist) * 1.6);
+    return (2 * Math.tan(fov / 2) * Math.max(alt, 0.025)) / h;
   }
 
   private drag(dx: number, dy: number, dtMs: number): void {
@@ -134,8 +179,9 @@ export class GlobeControls {
     this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     this.fly = null;
     this.velocity.set(0, 0, 0);
+    this.idle = 0;
     this.lastMoveAt = performance.now();
-    if (this.pointers.size === 2) this.pinch = { spread: this.spread(), dist: this.targetDist };
+    if (this.pointers.size === 2) this.pinch = { spread: this.spread(), alt: this.targetDist - 1 };
     this.onStart();
   };
 
@@ -147,11 +193,13 @@ export class GlobeControls {
     p.y = e.clientY;
     const after = this.mid();
     const now = performance.now();
+    this.idle = 0;
     const dtMs = now - this.lastMoveAt;
     this.lastMoveAt = now;
     if (this.pinch && this.pointers.size === 2) {
       const s = this.spread();
-      if (s > 10) this.setDistance((this.pinch.dist * this.pinch.spread) / s);
+      // щипок меняет высоту над поверхностью пропорционально — одинаково послушно и с орбиты, и у земли
+      if (s > 10) this.setDistance(1 + (this.pinch.alt * this.pinch.spread) / s, true);
     }
     // Двумя пальцами середина жеста тоже крутит планету — щипок не «замораживает» её.
     this.drag(after.x - before.x, after.y - before.y, dtMs);
@@ -168,6 +216,7 @@ export class GlobeControls {
   private wheel = (e: WheelEvent): void => {
     e.preventDefault();
     this.fly = null;
-    this.setDistance(this.targetDist * Math.exp(e.deltaY * 0.0012), true);
+    this.idle = 0;
+    this.zoomAlt(Math.exp(e.deltaY * 0.0012));
   };
 }
