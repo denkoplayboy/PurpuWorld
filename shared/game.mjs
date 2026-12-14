@@ -1,6 +1,7 @@
 // Правила игры «захват секторов». Чистые функции над объектом мира: без сети, файлов и часов
 // (текущее время передаётся параметром now), поэтому всё легко проверить тестами.
 import { BANK, BANK_BY_ID, THEMES } from './questions.mjs';
+import { COMPAT, COMPAT_BY_ID, DILEMMA_BY_ID, cleanValue, MAX_WHY, MAX_PROPOSAL, MAX_OWN } from './tests.mjs';
 
 export const PLAYERS = /** @type {const} */ (['pupu', 'denko']);
 export const NAMES = { pupu: 'Пупу', denko: 'Денко' };
@@ -42,6 +43,17 @@ export function createWorld() {
     sectors: Array.from({ length: SECTOR_COUNT }, (_, id) => emptySector(id)),
     news: [],
     hiddenBank: [], // id вопросов, которые игроки убрали из общего банка
+    tests: emptyTests(),
+  };
+}
+
+// Тесты «Мы» и «Дилеммы» (вопросы — shared/tests.mjs). Ответы, как и факты в секторах, второй видит не раньше,
+// чем ответит сам: иначе можно подстроиться.
+function emptyTests() {
+  return {
+    compat: { answers: { pupu: {}, denko: {} }, guesses: { pupu: {}, denko: {} }, doneAt: { pupu: 0, denko: 0 } },
+    // { [id]: { picks: { pupu?: { option, own, why, at } }, status: 'pick'|'talk'|'done', proposals: [], result, past: [] } }
+    dilemmas: {},
   };
 }
 
@@ -54,6 +66,7 @@ function emptySector(id) {
     awaiting: null, // 'same' | 'new': новый владелец ещё должен рассказать о себе
     lockedUntil: 0,
     attempts: {}, // { [угадывающий]: { n, wrong[], blockedUntil } }
+    missed: [], // все неудачные догадки по нынешнему факту, за все заходы (попадут в воспоминание)
     memories: [],
   };
 }
@@ -94,11 +107,25 @@ export function editDistance(a, b) {
   return d[A.length][B.length];
 }
 
-// Совпадение догадки с ответом: точно после нормализации, а для слов от 5 букв прощается одна опечатка.
-export function matches(guess, variants) {
+// Какой вариант ответа подошёл: точно после нормализации, а для слов от 5 букв прощается одна опечатка.
+// Точное совпадение важнее опечатки: у «кот / коты» догадка «коты» — это «коты», а не «кот» с опечаткой.
+export function matchVariant(guess, variants) {
   const g = normalize(guess);
-  if (!g) return false;
-  return variants.some((v) => v === g || (Math.min([...v].length, [...g].length) >= 5 && editDistance(v, g) <= 1));
+  if (!g) return null;
+  return variants.find((v) => v === g) ?? variants.find((v) => Math.min([...v].length, [...g].length) >= 5 && editDistance(v, g) <= 1) ?? null;
+}
+
+export const matches = (guess, variants) => matchVariant(guess, variants) !== null;
+
+/** Варианты так, как их написал автор: «Кот / котик» → ['Кот', 'котик'] (без повторов после нормализации). */
+export function answerParts(raw) {
+  const seen = new Set();
+  return String(raw ?? '').split('/').map((p) => p.trim()).filter((p) => {
+    const n = normalize(p);
+    if (!n || seen.has(n)) return false;
+    seen.add(n);
+    return true;
+  });
 }
 
 function sectorOf(world, id) {
@@ -155,6 +182,7 @@ export function captureNeutral(world, player, sectorId, { question, answer }, no
   s.awaiting = null;
   s.lockedUntil = now + LOCK_MS;
   s.attempts = {};
+  s.missed = [];
   me.neutralCaptures += 1;
   addNews(world, now, `${NAMES[player]} ${player === 'pupu' ? 'заняла' : 'занял'} сектор ${num(s)}`, s.id);
   return { sector: s };
@@ -176,9 +204,11 @@ export function guess(world, player, sectorId, text, now) {
   if (att && att.blockedUntil > now) throw new GameError('blocked', 'Попытки кончились, сектор откроется позже');
   if (!att || att.blockedUntil) att = s.attempts[player] = { n: 0, wrong: [], blockedUntil: 0 };
 
-  if (!matches(g, s.answers[owner].variants)) {
+  const hit = matchVariant(g, s.answers[owner].variants);
+  if (hit === null) {
     att.n += 1;
     att.wrong.push(g);
+    (s.missed ??= []).push(g);
     if (att.n >= MAX_ATTEMPTS) {
       att.blockedUntil = now + BLOCK_MS;
       addNews(world, now, `${NAMES[player]} не ${player === 'pupu' ? 'смогла' : 'смог'} отвоевать сектор ${num(s)}`, s.id);
@@ -186,17 +216,27 @@ export function guess(world, player, sectorId, text, now) {
     return { correct: false, attemptsLeft: Math.max(0, MAX_ATTEMPTS - att.n), blockedUntil: att.blockedUntil };
   }
 
+  const raw = s.answers[owner].raw;
+  const parts = answerParts(raw);
+  const missed = s.missed ?? [];
   const memory = {
     id: `m${++world.seq}`,
     sector: s.id,
     question: s.q.text,
     theme: s.q.theme,
     about: owner,
-    answer: s.answers[owner].raw,
+    answer: raw,
     guessedBy: player,
     at: now,
+    // Как угадали: с какой попытки (за все заходы), какой из вариантов автора подошёл и что пробовали до этого.
+    tries: missed.length + 1,
+    guess: g,
+    matched: parts.find((p) => normalize(p) === hit) ?? hit,
+    variants: parts.length,
+    wrong: [...missed],
   };
   s.memories.push(memory);
+  s.missed = [];
   // Если угадавший уже отвечал на этот вопрос — нужен новый вопрос, иначе он отвечает на этот же.
   const need = s.answers[player] ? 'new' : 'same';
   s.owner = player;
@@ -226,6 +266,7 @@ export function expireAwaiting(world, now) {
     s.q = null;
     s.answers = {};
     s.attempts = {};
+    s.missed = [];
     s.lockedUntil = 0;
     changed = true;
     addNews(world, now, `Сектор ${num(s)} опустел: ${NAMES[who]} не ${who === 'pupu' ? 'успела' : 'успел'} спрятать там факт`, s.id);
@@ -245,6 +286,7 @@ export function answerPending(world, player, sectorId, { question, answer }, now
     s.answers[player] = parsed;
   }
   s.awaiting = null;
+  s.missed = [];
   addNews(world, now, `${NAMES[player]} ${player === 'pupu' ? 'спрятала' : 'спрятал'} новый факт в секторе ${num(s)}`, s.id);
   return { sector: s };
 }
@@ -260,6 +302,8 @@ export function editAnswer(world, player, sectorId, answer, now) {
   if (parsed.raw === s.answers[player].raw) return { sector: s, changed: false };
   s.answers[player] = parsed;
   delete s.attempts[other(player)];
+  // Прежние догадки были к старому ответу: в воспоминание о новом они не попадут.
+  s.missed = [];
   addNews(world, now, `${NAMES[player]} ${player === 'pupu' ? 'изменила' : 'изменил'} ответ в секторе ${num(s)}`, s.id);
   return { sector: s, changed: true };
 }
@@ -287,6 +331,175 @@ export function setLook(world, player, { color, style }) {
   return p;
 }
 
+// ───────── тесты ─────────
+
+const MAX_PROPOSALS = 60;
+const MAX_PAST = 5;
+
+function text(v, max, what, required = true) {
+  if (v != null && typeof v !== 'string') throw new GameError('bad_input', `${what}: нужен текст`);
+  const t = (v ?? '').trim().replace(/\s+/g, ' ');
+  if (required && !t) throw new GameError('empty_text', `Напиши ${what.toLowerCase()}`);
+  if (t.length > max) throw new GameError('long_text', `${what} длиннее ${max} символов`);
+  return t;
+}
+
+/** Ответ на вопрос теста «Мы». Пока второй не ответил, свой ответ можно поменять; когда ответили оба — он закреплён. */
+export function compatAnswer(world, player, { id, value, guess: prediction }, now) {
+  const q = typeof id === 'string' ? COMPAT_BY_ID.get(id) : undefined;
+  if (!q) throw new GameError('bad_question', 'Такого вопроса нет');
+  const v = cleanValue(q, value);
+  if (v === null) throw new GameError('bad_input', 'Ответ не подходит к вопросу');
+  const c = world.tests.compat;
+  const rival = other(player);
+  if (Object.hasOwn(c.answers[player], id) && Object.hasOwn(c.answers[rival], id)) {
+    throw new GameError('answer_locked', 'Вы оба уже ответили — ответ закреплён');
+  }
+  let g = null;
+  if (q.guess) {
+    g = cleanValue(q, prediction);
+    if (g === null) throw new GameError('need_guess', `Угадай ещё, что ответит ${NAMES[rival]}`);
+  }
+  c.answers[player][id] = v;
+  if (q.guess) c.guesses[player][id] = g;
+  if (!c.doneAt[player] && COMPAT.every((x) => Object.hasOwn(c.answers[player], x.id))) {
+    c.doneAt[player] = now;
+    const went = `${NAMES[player]} ${player === 'pupu' ? 'прошла' : 'прошёл'} тест «Мы»`;
+    addNews(world, now, c.doneAt[rival] ? `${went} — результаты открыты обоим` : `${went}. Очередь ${NAMES[rival]}`);
+  }
+  return { compat: id };
+}
+
+function dilemmaOf(world, id, create = false) {
+  const d = typeof id === 'string' ? DILEMMA_BY_ID.get(id) : undefined;
+  if (!d) throw new GameError('bad_dilemma', 'Такой дилеммы нет');
+  let st = world.tests.dilemmas[id];
+  if (!st && create) st = world.tests.dilemmas[id] = { picks: {}, status: 'pick', proposals: [], result: null, past: [] };
+  if (!st) throw new GameError('not_started', 'Сначала выберите варианты');
+  return { d, st };
+}
+
+function settle(world, d, st, result, now, news) {
+  st.status = 'done';
+  st.result = { ...result, at: now };
+  addNews(world, now, `«${d.title}»: ${news}`);
+}
+
+/** Тайный выбор в дилемме. Совпал со вторым — договорились; нет — начинается поиск компромисса. */
+export function dilemmaPick(world, player, { id, option, own, why }, now) {
+  const { d, st } = dilemmaOf(world, id, true);
+  if (st.status !== 'pick') throw new GameError('picked', 'Вы оба уже выбрали — теперь договариваетесь');
+  if (!Number.isInteger(option) || option < -1 || option >= d.options.length) throw new GameError('bad_input', 'Нет такого варианта');
+  const ownText = option === -1 ? text(own, MAX_OWN, 'Свой вариант') : '';
+  st.picks[player] = { option, own: ownText, why: text(why, MAX_WHY, 'Пояснение', false), at: now };
+  const rival = st.picks[other(player)];
+  if (!rival) return { dilemma: id };
+  const mine = st.picks[player];
+  const same = mine.option >= 0 ? mine.option === rival.option : rival.option === -1 && normalize(mine.own) === normalize(rival.own);
+  if (same) settle(world, d, st, { how: 'same', option: mine.option, own: mine.own }, now, 'Пупу и Денко сразу выбрали одно и то же');
+  else st.status = 'talk';
+  return { dilemma: id };
+}
+
+/** Предложить компромисс. Если второй предлагал своё и ждал ответа, новое предложение — встречное. */
+export function dilemmaPropose(world, player, { id, text: t }, now) {
+  const { st } = dilemmaOf(world, id);
+  if (st.status !== 'talk') throw new GameError('not_talk', 'Здесь сейчас не о чем договариваться');
+  const proposal = text(t, MAX_PROPOSAL, 'Предложение');
+  const last = st.proposals.at(-1);
+  if (last && !last.reply) {
+    if (last.by === player) {
+      last.text = proposal; // поправить своё, пока второй не ответил
+      last.at = now;
+      return { dilemma: id };
+    }
+    last.reply = { ok: false, note: '', counter: true, at: now };
+  }
+  st.proposals.push({ by: player, text: proposal, at: now, reply: null });
+  if (st.proposals.length > MAX_PROPOSALS) st.proposals.splice(0, st.proposals.length - MAX_PROPOSALS);
+  return { dilemma: id };
+}
+
+/** Ответ на предложение второго: «да» — договорились, «нет» (можно с пояснением) — ищете дальше. */
+export function dilemmaRespond(world, player, { id, ok, note }, now) {
+  const { d, st } = dilemmaOf(world, id);
+  const last = st.proposals.at(-1);
+  if (st.status !== 'talk' || !last || last.reply || last.by === player) throw new GameError('no_proposal', 'Нет предложения, которое ждёт твоего ответа');
+  last.reply = { ok: ok === true, note: text(note, MAX_WHY, 'Пояснение', false), at: now };
+  if (ok === true) settle(world, d, st, { how: 'compromise', text: last.text, by: last.by }, now, 'Пупу и Денко нашли компромисс');
+  return { dilemma: id };
+}
+
+/** Согласиться с выбором второго — тоже договорённость. */
+export function dilemmaYield(world, player, { id }, now) {
+  const { d, st } = dilemmaOf(world, id);
+  if (st.status !== 'talk') throw new GameError('not_talk', 'Здесь сейчас не о чем договариваться');
+  const theirs = st.picks[other(player)];
+  settle(world, d, st, { how: 'yield', by: player, option: theirs.option, own: theirs.own }, now, `${NAMES[player]} ${player === 'pupu' ? 'согласилась' : 'согласился'} с выбором ${NAMES[other(player)]}`);
+  return { dilemma: id };
+}
+
+/** Вернуться к решённой дилемме: прежний итог уходит в историю, выбираете заново. */
+export function dilemmaRedo(world, player, { id }, now) {
+  const { st } = dilemmaOf(world, id);
+  if (st.status !== 'done') throw new GameError('not_done', 'Эта дилемма ещё не решена');
+  st.past = [...(st.past ?? []), { picks: st.picks, result: st.result, proposals: st.proposals.length, at: now }].slice(-MAX_PAST);
+  st.picks = {};
+  st.proposals = [];
+  st.result = null;
+  st.status = 'pick';
+  return { dilemma: id };
+}
+
+/** Тесты глазами игрока: ответы второго — только там, где ответил и он сам. */
+function testsView(world, viewer) {
+  const c = world.tests.compat;
+  const rival = other(viewer);
+  const theirs = {};
+  const theirGuess = {};
+  for (const id of Object.keys(c.answers[viewer])) {
+    if (!Object.hasOwn(c.answers[rival], id)) continue;
+    theirs[id] = c.answers[rival][id];
+    if (Object.hasOwn(c.guesses[rival], id)) theirGuess[id] = c.guesses[rival][id];
+  }
+  const dilemmas = {};
+  for (const [id, st] of Object.entries(world.tests.dilemmas)) {
+    const mine = st.picks[viewer] ?? null;
+    const their = st.picks[rival] ?? null;
+    dilemmas[id] = { status: st.status, mine, theirs: mine ? their : null, theirPicked: Boolean(their), proposals: st.proposals, result: st.result, past: st.past ?? [] };
+  }
+  return {
+    compat: { mine: c.answers[viewer], myGuess: c.guesses[viewer], theirs, theirGuess, theirCount: Object.keys(c.answers[rival]).length, doneAt: c.doneAt },
+    dilemmas,
+  };
+}
+
+function reviveTests(t) {
+  const out = emptyTests();
+  if (!t || typeof t !== 'object') return out;
+  for (const p of PLAYERS) {
+    for (const key of ['answers', 'guesses']) {
+      for (const [id, v] of Object.entries(t.compat?.[key]?.[p] ?? {})) {
+        const q = COMPAT_BY_ID.get(id);
+        const value = q ? cleanValue(q, v) : null;
+        if (value !== null) out.compat[key][p][id] = value;
+      }
+    }
+    out.compat.doneAt[p] = Number(t.compat?.doneAt?.[p]) || 0;
+  }
+  for (const [id, st] of Object.entries(t.dilemmas ?? {})) {
+    if (!DILEMMA_BY_ID.has(id) || !st || typeof st !== 'object') continue;
+    out.dilemmas[id] = {
+      picks: st.picks && typeof st.picks === 'object' ? st.picks : {},
+      status: ['pick', 'talk', 'done'].includes(st.status) ? st.status : 'pick',
+      proposals: Array.isArray(st.proposals) ? st.proposals : [],
+      result: st.result ?? null,
+      past: Array.isArray(st.past) ? st.past : [],
+    };
+  }
+  return out;
+}
+
 /** Что видит конкретный человек: свои ответы — да, ответы соперника — никогда. viewer = null — гость. */
 export function viewFor(world, viewer, now) {
   const isPlayer = viewer === 'pupu' || viewer === 'denko';
@@ -310,6 +523,8 @@ export function viewFor(world, viewer, now) {
         : { left: MAX_ATTEMPTS, blockedUntil: 0, wrong: [] },
       // Владелец видит, какие варианты пробовал соперник.
       theirWrong: s.owner === viewer && theirs ? theirs.wrong : [],
+      // Все догадки по нынешнему факту за все заходы: их делал только соперник владельца, так что видят оба.
+      missed: s.owner ? s.missed ?? [] : [],
       memories: s.memories,
     };
   });
@@ -322,6 +537,7 @@ export function viewFor(world, viewer, now) {
     usedBankIds: isPlayer ? [...usedBankIds(world)] : [],
     hiddenBankIds: isPlayer ? world.hiddenBank : [],
     news: isPlayer ? world.news.map(withSector) : [],
+    tests: isPlayer ? testsView(world, viewer) : null,
   };
 }
 
@@ -357,9 +573,15 @@ export function reviveWorld(data) {
   if (!data || typeof data !== 'object' || !Array.isArray(data.sectors)) return w;
   w.seq = Number(data.seq) || 0;
   for (const p of PLAYERS) Object.assign(w.players[p], data.players?.[p] ?? {});
-  for (const s of data.sectors) if (s && Number.isInteger(s.id) && w.sectors[s.id]) w.sectors[s.id] = { ...emptySector(s.id), ...s };
+  for (const s of data.sectors) {
+    if (!s || !Number.isInteger(s.id) || !w.sectors[s.id]) continue;
+    const sector = (w.sectors[s.id] = { ...emptySector(s.id), ...s });
+    // В мирах до списка промахов он собирается из попыток, сохранённых в секторе.
+    if (!Array.isArray(s.missed)) sector.missed = Object.values(sector.attempts ?? {}).flatMap((a) => (Array.isArray(a?.wrong) ? a.wrong : []));
+  }
   w.news = Array.isArray(data.news) ? data.news.slice(-MAX_NEWS) : [];
   w.hiddenBank = Array.isArray(data.hiddenBank) ? data.hiddenBank.filter((id) => BANK_BY_ID.has(id)) : [];
+  w.tests = reviveTests(data.tests);
   return w;
 }
 

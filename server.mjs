@@ -2,12 +2,14 @@
 // Без зависимостей, только стандартная библиотека Node.
 import { createServer } from 'node:http';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import { readFile, writeFile, rename, mkdir, stat, open } from 'node:fs/promises';
+import { readFile, writeFile, rename, mkdir, stat, open, readdir } from 'node:fs/promises';
 import { join, extname, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { brotliCompress, gzip, gzipSync, constants as zlib } from 'node:zlib';
 import {
   createWorld, reviveWorld, viewFor, captureNeutral, guess, answerPending, editAnswer, setBankHidden, setLook, planetSummary, expireAwaiting,
-  GameError,
+  compatAnswer, dilemmaPick, dilemmaPropose, dilemmaRespond, dilemmaYield, dilemmaRedo, GameError,
 } from './shared/game.mjs';
 
 const PORT = Number(process.env.PORT ?? 8080);
@@ -307,9 +309,23 @@ async function handleShare(req, res) {
   return sendJson(res, 200, { id: prepared.id });
 }
 
-function sendJson(res, status, body) {
-  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-  res.end(JSON.stringify(body));
+// Какое сжатие понимает клиент: brotli лучше, gzip — везде.
+function encodingFor(req) {
+  const accept = String(req?.headers['accept-encoding'] ?? '');
+  return /\bbr\b/.test(accept) ? 'br' : /\bgzip\b/.test(accept) ? 'gzip' : '';
+}
+
+function sendJson(res, status, body, req = null, headers = {}) {
+  let data = Buffer.from(JSON.stringify(body));
+  const head = { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers };
+  // Вид мира — десятки килобайт, а опрашивается каждые 8 секунд: gzip сжимает его в разы и почти не стоит времени.
+  if (data.length > 1024 && encodingFor(req)) {
+    data = gzipSync(data, { level: 5 });
+    head['content-encoding'] = 'gzip';
+    head.vary = 'accept-encoding';
+  }
+  res.writeHead(status, head);
+  res.end(data);
 }
 
 async function readBody(req, limit = 8192) {
@@ -355,13 +371,34 @@ const ACTIONS = {
   look: (p, b) => setLook(world, p, { color: b.color, style: b.style }),
   edit: (p, b, now) => editAnswer(world, p, b.sector, b.answer, now),
   bank: (p, b) => setBankHidden(world, p, b.bankId, b.hidden !== false),
+  // Тесты «Мы» и «Дилеммы»
+  compat: (p, b, now) => compatAnswer(world, p, { id: b.id, value: b.value, guess: b.guess }, now),
+  dilemma: (p, b, now) => dilemmaPick(world, p, { id: b.id, option: b.option, own: b.own, why: b.why }, now),
+  propose: (p, b, now) => dilemmaPropose(world, p, { id: b.id, text: b.text }, now),
+  respond: (p, b, now) => dilemmaRespond(world, p, { id: b.id, ok: b.ok, note: b.note }, now),
+  yield: (p, b, now) => dilemmaYield(world, p, { id: b.id }, now),
+  redo: (p, b, now) => dilemmaRedo(world, p, { id: b.id }, now),
 };
+
+/**
+ * Метка вида мира для опроса: если с прошлого раза для этого человека ничего не поменялось, отвечаем 304 без тела —
+ * клиенту не нужно ни качать, ни разбирать, ни перерисовывать. Время сервера в метку не входит.
+ */
+function worldTag(view) {
+  const { now: _now, ...rest } = view;
+  return `"w${createHash('sha1').update(JSON.stringify(rest)).digest('base64url').slice(0, 20)}"`;
+}
 
 async function handleWorld(req, res) {
   const url = new URL(req.url, 'http://localhost');
   const player = identify(req);
   if (expireAwaiting(world, Date.now())) scheduleWorldSave();
-  if (req.method === 'GET' && url.pathname === '/api/world') return sendJson(res, 200, viewFor(world, player, Date.now()));
+  if (req.method === 'GET' && url.pathname === '/api/world') {
+    const view = viewFor(world, player, Date.now());
+    const tag = worldTag(view);
+    if (req.headers['if-none-match'] === tag) return res.writeHead(304, { etag: tag, 'cache-control': 'no-store' }).end();
+    return sendJson(res, 200, view, req, { etag: tag });
+  }
   const name = url.pathname.slice('/api/world/'.length);
   const action = Object.hasOwn(ACTIONS, name) ? ACTIONS[name] : null;
   if (req.method !== 'POST' || !action) return sendJson(res, 404, { error: 'not found' });
@@ -378,7 +415,7 @@ async function handleWorld(req, res) {
     scheduleWorldSave();
     // Вместе с результатом отдаём свежий вид мира — клиенту не нужен второй запрос.
     const extra = result && 'correct' in result ? { correct: result.correct, attemptsLeft: result.attemptsLeft, blockedUntil: result.blockedUntil, need: result.need, memory: result.memory } : {};
-    return sendJson(res, 200, { ok: true, ...extra, world: viewFor(world, player, now) });
+    return sendJson(res, 200, { ok: true, ...extra, world: viewFor(world, player, now) }, req);
   } catch (e) {
     if (e instanceof GameError) return sendJson(res, 409, { error: e.code, message: e.message });
     throw e;
@@ -395,6 +432,36 @@ const MIME = {
   '.ico': 'image/x-icon',
   '.json': 'application/json',
 };
+const COMPRESSIBLE = new Set(['.html', '.js', '.css', '.svg', '.json']);
+const brotli = promisify(brotliCompress);
+const gzipAsync = promisify(gzip);
+
+/**
+ * Статика из памяти: файл читается и сжимается (brotli и gzip) один раз, дальше отдаётся готовым.
+ * Пересобрали dist/ на ходу — по времени изменения файла кэш обновится сам.
+ * У каждого файла есть ETag: index.html и картинки без хеша в имени проверяются коротким 304.
+ */
+const staticCache = new Map();
+
+function loadStatic(file, info) {
+  const hit = staticCache.get(file);
+  if (hit && hit.mtime === info.mtimeMs && hit.size === info.size) return hit.entry;
+  const entry = readFile(file).then((body) => {
+    const ext = extname(file);
+    const zip = COMPRESSIBLE.has(ext) && body.length > 1024;
+    return {
+      body,
+      type: MIME[ext] ?? 'application/octet-stream',
+      etag: `"${createHash('sha1').update(body).digest('base64url').slice(0, 20)}"`,
+      // Сжатие не блокирует сервер: zlib работает в пуле потоков.
+      br: zip ? brotli(body, { params: { [zlib.BROTLI_PARAM_QUALITY]: 11, [zlib.BROTLI_PARAM_SIZE_HINT]: body.length } }) : null,
+      gzip: zip ? gzipAsync(body, { level: 9 }) : null,
+    };
+  });
+  entry.catch(() => staticCache.delete(file));
+  staticCache.set(file, { mtime: info.mtimeMs, size: info.size, entry });
+  return entry;
+}
 
 async function handleStatic(req, res) {
   const url = new URL(req.url, 'http://localhost');
@@ -402,23 +469,50 @@ async function handleStatic(req, res) {
   let file = join(STATIC_DIR, path);
   if (!file.startsWith(STATIC_DIR)) return res.writeHead(403).end();
 
+  let info;
   try {
-    if ((await stat(file)).isDirectory()) file = join(file, 'index.html');
+    info = await stat(file);
+    if (info.isDirectory()) {
+      file = join(file, 'index.html');
+      info = await stat(file);
+    }
   } catch {
     file = join(STATIC_DIR, 'index.html');
+    info = await stat(file).catch(() => null);
   }
+  if (!info) return res.writeHead(404).end('not found');
 
+  let entry;
   try {
-    const data = await readFile(file);
-    const immutable = file.includes(`${STATIC_DIR}assets/`);
-    res.writeHead(200, {
-      'content-type': MIME[extname(file)] ?? 'application/octet-stream',
-      // файлы с хешем в имени кэшируем надолго, index.html — никогда
-      'cache-control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
-    });
-    res.end(req.method === 'HEAD' ? undefined : data);
+    entry = await loadStatic(file, info);
   } catch {
-    res.writeHead(404).end('not found');
+    return res.writeHead(404).end('not found');
+  }
+  const immutable = file.startsWith(`${STATIC_DIR}assets/`);
+  const headers = {
+    'content-type': entry.type,
+    // файлы с хешем в имени кэшируем навсегда, остальное — с проверкой по ETag
+    'cache-control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
+    etag: entry.etag,
+  };
+  if (entry.br) headers.vary = 'accept-encoding';
+  if (req.headers['if-none-match'] === entry.etag) return res.writeHead(304, headers).end();
+  const enc = entry.br ? encodingFor(req) : '';
+  const body = enc === 'br' ? await entry.br : enc === 'gzip' ? await entry.gzip : entry.body;
+  if (enc) headers['content-encoding'] = enc;
+  headers['content-length'] = body.length;
+  res.writeHead(200, headers);
+  res.end(req.method === 'HEAD' ? undefined : body);
+}
+
+/** Прогреть кэш статики при старте, чтобы первый же запуск мини приложения получил сжатые файлы без ожидания. */
+async function warmStatic(dir = STATIC_DIR) {
+  for (const name of await readdir(dir).catch(() => [])) {
+    const file = join(dir, name);
+    const info = await stat(file).catch(() => null);
+    if (!info) continue;
+    if (info.isDirectory()) await warmStatic(join(file, '/'));
+    else await loadStatic(file, info).then((e) => Promise.all([e.br, e.gzip])).catch(() => {});
   }
 }
 
@@ -454,6 +548,7 @@ process.on('SIGINT', shutdown);
 await load();
 server.listen(PORT, () => {
   console.log(`listening on :${PORT}`);
+  warmStatic().catch(() => {});
   // Бот настраивается после старта: вебхук на этот же сервер должен уже отвечать.
   setupBot().catch((e) => console.error('bot setup failed:', e.message));
 });

@@ -21,14 +21,20 @@
 
     <header class="top">
       <div class="glass chip score" id="score" aria-live="polite"></div>
-      <div class="glass seg" role="tablist" aria-label="Вид планеты" id="modes">
-        <button type="button" role="tab" data-mode="sectors" aria-selected="true">Сектора</button>
-        <button type="button" role="tab" data-mode="clean" aria-selected="false">Планета</button>
+      <div class="glass seg" role="tablist" aria-label="Экран" id="modes">
+        <!-- Долгое нажатие (или нажатие, когда планета уже открыта) — меню: с секторами или без -->
+        <button type="button" role="tab" data-mode="planet" aria-selected="true" aria-haspopup="menu" aria-controls="mode-menu">Планета<span class="caret" aria-hidden="true">▾</span></button>
+        <button type="button" role="tab" data-mode="tests" aria-selected="false">Тесты<i class="badge" id="tests-badge" hidden></i></button>
       </div>
       <button type="button" class="glass icon-btn" id="open-settings" aria-label="Настройки">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M19.4 13a7.9 7.9 0 0 0 0-2l2-1.6-2-3.4-2.4 1a7.6 7.6 0 0 0-1.7-1L15 3.5h-4l-.4 2.5a7.6 7.6 0 0 0-1.7 1l-2.4-1-2 3.4L6.6 11a7.9 7.9 0 0 0 0 2l-2 1.6 2 3.4 2.4-1a7.6 7.6 0 0 0 1.7 1l.4 2.5h4l.4-2.5a7.6 7.6 0 0 0 1.7-1l2.4 1 2-3.4Z"/></svg>
       </button>
     </header>
+
+    <div class="glass mode-menu" id="mode-menu" role="menu" aria-label="Вид планеты" hidden>
+      <button type="button" role="menuitemradio" data-view="sectors" aria-checked="true"><span aria-hidden="true">⬡</span>С секторами</button>
+      <button type="button" role="menuitemradio" data-view="clean" aria-checked="false"><span aria-hidden="true">🌍</span>Без секторов</button>
+    </div>
 
     <div class="zoom">
       <button type="button" class="glass icon-btn" id="zoom-in" aria-label="Приблизить">+</button>
@@ -68,6 +74,12 @@
       </label>
       <div id="news-find"></div>
       <ul class="news" id="news"></ul>
+    </section>
+
+    <!-- Экран «Тесты»: «Мы» и «Дилеммы» (src/tests.ts) -->
+    <section class="panel glass" id="panel-tests" hidden>
+      <h2 class="panel__title">Тесты</h2>
+      <div id="tests-body"></div>
     </section>
 
     <!-- Настройки -->

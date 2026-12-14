@@ -939,6 +939,590 @@ p {
   }
 }
 
+/* ───────── «Планета» / «Тесты» ───────── */
+.seg .caret {
+  margin-left: 3px;
+  font-size: 10px;
+  opacity: 0.7;
+}
+
+.seg button {
+  position: relative;
+  -webkit-touch-callout: none; /* долгое нажатие на «Планета» — наше меню, а не системное */
+}
+
+.badge {
+  position: absolute;
+  top: -5px;
+  right: -3px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  font-style: normal;
+  font-size: 11px;
+  line-height: 17px;
+  font-weight: 800;
+  color: #fff;
+  background: #f43f5e;
+  box-shadow: 0 0 0 2px rgba(18, 11, 42, 0.6), 0 2px 8px rgba(244, 63, 94, 0.6);
+}
+
+/* меню вида планеты: выпадает из кнопки «Планета» */
+.mode-menu {
+  position: fixed;
+  z-index: 12;
+  display: grid;
+  gap: 2px;
+  min-width: 190px;
+  padding: 6px;
+  border-radius: 18px;
+  background:
+    linear-gradient(160deg, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0.06) 45%),
+    rgba(30, 16, 70, 0.6);
+  animation: menu-in 0.22s cubic-bezier(0.2, 1.4, 0.4, 1);
+  transform-origin: 30% 0;
+}
+
+.mode-menu button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 0;
+  padding: 11px 12px;
+  border-radius: 12px;
+  background: none;
+  font-size: 15px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.mode-menu button span {
+  width: 20px;
+  text-align: center;
+}
+
+.mode-menu button[aria-checked='true'] {
+  background: rgba(255, 255, 255, 0.85);
+  color: #24124d;
+}
+
+@keyframes menu-in {
+  from {
+    transform: scale(0.9);
+    opacity: 0;
+  }
+}
+
+body[data-screen='tests'] .zoom,
+body[data-screen='tests'] .hint {
+  display: none;
+}
+
+/* ───────── стрелки секторов ───────── */
+.sector-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.nav-arrow {
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 50%;
+  display: inline-grid;
+  place-items: center;
+  font-size: 20px;
+  line-height: 1;
+  padding: 0 0 2px;
+  background: rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+}
+
+/* ───────── как угадали ───────── */
+mark {
+  color: inherit;
+  background: none;
+  padding: 0 2px;
+  border-radius: 6px;
+  box-shadow: inset 0 -0.45em 0 color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.memory__how {
+  list-style: none;
+  padding: 0;
+  margin: 10px 0 12px;
+  display: grid;
+  gap: 4px;
+  text-align: left;
+  font-size: 14px;
+}
+
+.memory__how li {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.memory__how span {
+  color: var(--muted);
+  flex: none;
+}
+
+.memory__how b {
+  text-align: right;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+/* ───────── тесты ───────── */
+#panel-tests {
+  padding-bottom: 28px;
+}
+
+.test-card {
+  margin: 0 0 12px;
+  padding: 14px;
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+.test-card__head {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.test-card__head h3 {
+  margin: 2px 0 0;
+  font-size: 18px;
+}
+
+.test-card__head p {
+  margin: 4px 0 0;
+}
+
+.test-card__icon {
+  font-size: 34px;
+  line-height: 1;
+}
+
+.test-card__score b {
+  font-size: 22px;
+}
+
+.bars {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0 4px;
+}
+
+.bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: 'label note' 'line line';
+  gap: 4px 8px;
+  font-size: 13px;
+}
+
+.bar span {
+  grid-area: label;
+}
+
+.bar small {
+  grid-area: note;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.bar i,
+.progress i {
+  grid-area: line;
+  display: block;
+  height: 7px;
+  border-radius: 999px;
+  background:
+    linear-gradient(90deg, var(--cta-a), var(--cta-b)) 0 0 / calc(var(--x) * 100%) 100% no-repeat,
+    rgba(255, 255, 255, 0.12);
+}
+
+.progress {
+  margin: 6px 0 4px;
+}
+
+.progress i {
+  height: 4px;
+}
+
+.qnav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.back {
+  margin: 0 0 6px;
+}
+
+.tq {
+  margin: 14px 0 12px;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.tq--guess {
+  margin-top: 22px;
+  font-size: 16px;
+}
+
+.center {
+  text-align: center;
+}
+
+.options {
+  display: grid;
+  gap: 7px;
+}
+
+.options--row {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  border: 0;
+  padding: 12px 14px;
+  border-radius: 16px;
+  text-align: left;
+  font-size: 15px;
+  font-weight: 550;
+  line-height: 1.3;
+  background: rgba(255, 255, 255, 0.09);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  transition: background 0.2s, color 0.2s;
+}
+
+.options--row .option {
+  justify-content: center;
+  text-align: center;
+  padding: 12px 6px;
+}
+
+.option.is-on {
+  background: rgba(255, 255, 255, 0.88);
+  color: #24124d;
+}
+
+.option--check::before {
+  content: '';
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 2px currentColor;
+  opacity: 0.6;
+}
+
+.option--check.is-on::before {
+  content: '✓';
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  font-weight: 900;
+  opacity: 1;
+}
+
+.option--rank i {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-style: normal;
+  font-size: 13px;
+  font-weight: 800;
+  box-shadow: inset 0 0 0 2px currentColor;
+  opacity: 0.6;
+}
+
+.option--rank.is-on i {
+  opacity: 1;
+  color: #fff;
+  background: #7c3aed;
+  box-shadow: none;
+}
+
+.scale__dots {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.scale__dot {
+  flex: 1;
+  aspect-ratio: 1;
+  max-width: 52px;
+  border: 0;
+  border-radius: 50%;
+  font-size: 15px;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.1);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+  transition: background 0.2s, color 0.2s, transform 0.2s;
+}
+
+.scale__dot.is-on {
+  background: rgba(255, 255, 255, 0.9);
+  color: #24124d;
+  transform: scale(1.08);
+}
+
+.scale__poles {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px;
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.3;
+}
+
+.scale__poles span {
+  flex: 1;
+}
+
+.scale__poles span:last-child {
+  text-align: right;
+}
+
+.scale__poles span:nth-child(2):not(:last-child) {
+  text-align: center;
+}
+
+.pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.pair--one {
+  grid-template-columns: 1fr;
+}
+
+.pair > div {
+  display: grid;
+  gap: 3px;
+  align-content: start;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow-wrap: anywhere;
+}
+
+.pair b {
+  font-size: 15px;
+  line-height: 1.3;
+}
+
+.pair em {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.pair--sm b {
+  font-size: 13.5px;
+}
+
+.pair__mark {
+  margin: 4px 0 10px;
+  text-align: center;
+  font-weight: 750;
+}
+
+.result-hero {
+  display: grid;
+  justify-items: center;
+  margin: 8px 0 0;
+}
+
+.result-hero b {
+  font-size: 56px;
+  font-weight: 850;
+  letter-spacing: -0.03em;
+  line-height: 1;
+  background: linear-gradient(90deg, #e9d5ff, #fbcfe8);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.result-hero span {
+  color: var(--muted);
+}
+
+.qa-list,
+.talk,
+.dlist,
+.proposals {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.qa-list li p {
+  margin: 0 0 4px;
+}
+
+.qa-list .pair {
+  margin: 0;
+}
+
+.talk li {
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.07);
+  line-height: 1.4;
+  font-size: 14px;
+}
+
+.all-answers {
+  margin-top: 16px;
+}
+
+.all-answers summary {
+  cursor: pointer;
+  padding: 8px 0;
+  font-weight: 650;
+  color: var(--muted);
+}
+
+.dlist__item {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 38px 1fr;
+  gap: 10px;
+  align-items: center;
+  border: 0;
+  padding: 11px 12px;
+  border-radius: 16px;
+  text-align: left;
+  background: rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+.dlist__item > span:last-child {
+  display: grid;
+  gap: 2px;
+}
+
+.dlist__item.is-hot {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), inset 0 0 0 2px rgba(244, 114, 182, 0.7);
+}
+
+.dlist__icon {
+  font-size: 26px;
+  text-align: center;
+}
+
+.state {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.state--done {
+  color: #86efac;
+}
+
+.state--pick,
+.dlist__item.is-hot .state {
+  color: #f9a8d4;
+}
+
+.dilemma-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.dilemma-head span {
+  font-size: 30px;
+}
+
+.dilemma-head h3 {
+  margin: 0;
+  font-size: 20px;
+}
+
+.dilemma-head + .tq {
+  margin-top: 8px;
+}
+
+.agreed {
+  display: grid;
+  gap: 4px;
+  margin: 12px 0;
+  padding: 14px;
+  border-radius: 18px;
+  text-align: center;
+  background: linear-gradient(135deg, rgba(134, 239, 172, 0.18), rgba(192, 132, 252, 0.18));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), inset 0 0 0 1px rgba(134, 239, 172, 0.35);
+}
+
+.agreed b {
+  font-size: 18px;
+}
+
+.proposals li {
+  display: grid;
+  gap: 2px;
+  max-width: 88%;
+  padding: 9px 12px;
+  border-radius: 16px 16px 16px 6px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.proposals li.is-mine {
+  justify-self: end;
+  border-radius: 16px 16px 6px 16px;
+  background: rgba(192, 132, 252, 0.22);
+}
+
+.proposals p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.reply {
+  color: var(--muted);
+}
+
+.reply--ok {
+  color: #86efac;
+}
+
+.pill--idea {
+  text-align: left;
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.3;
+}
+
 /* Подпись «Пупу · Денко» в счёте помещается только на широком экране — иначе счёт залезал под переключатель. */
 @media (max-width: 460px) {
   .chip .vs {
