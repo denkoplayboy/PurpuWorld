@@ -75,6 +75,10 @@ export class PlanetView {
   private elapsed = 0;
   private sky = { day: 1, gold: 0 };
   private running = true;
+  // Причины паузы: пока печатают или открыт экран тестов, планета стоит — последний кадр остаётся на экране,
+  // а размытие стеклянных панелей не пересчитывается каждый кадр (на телефоне это и давало лаги при наборе).
+  private holds = new Set<string>();
+  private raf = 0;
   private dataReady = false;
   private viewH = 1;
   private frameMs = 16;
@@ -153,10 +157,7 @@ export class PlanetView {
     this.controls.setDistance(THREE.MathUtils.clamp(start, 1.5, DIST_START));
     document.addEventListener('visibilitychange', () => {
       this.running = document.visibilityState === 'visible';
-      if (this.running) {
-        this.last = performance.now();
-        this.loop();
-      }
+      if (this.running) this.start();
     });
     // Телефон может отобрать WebGL у свёрнутого приложения. Запечённые карты при этом пропадают —
     // надёжнее всего перезапустить страницу, когда контекст вернётся (состояние игры — на сервере).
@@ -166,7 +167,7 @@ export class PlanetView {
       this.running = false;
     });
     canvas.addEventListener('webglcontextrestored', () => location.reload());
-    this.loop();
+    this.start();
   }
 
   private onCpu(): void {
@@ -198,6 +199,25 @@ export class PlanetView {
     });
     this.renderer.compileAsync(this.scene, this.camera).catch(() => {});
     for (const o of hidden) o.visible = false;
+  }
+
+  /** Остановить или продолжить отрисовку по причине reason ('typing', 'tests'); идёт, только когда причин нет. */
+  pause(reason: string, on: boolean): void {
+    const was = this.holds.size > 0;
+    if (on) this.holds.add(reason);
+    else this.holds.delete(reason);
+    if (was && !this.holds.size) this.start();
+  }
+
+  get paused(): boolean {
+    return this.holds.size > 0;
+  }
+
+  /** Запустить цикл кадров заново — ровно один: прежний запрос кадра отменяется. */
+  private start(): void {
+    cancelAnimationFrame(this.raf);
+    this.last = performance.now();
+    this.loop();
   }
 
   setSky(day: number, gold: number): void {
@@ -442,11 +462,16 @@ export class PlanetView {
     // На узком экране чуть шире угол, чтобы отдалённая планета помещалась.
     this.camera.fov = w < h ? 44 : 38;
     this.camera.updateProjectionMatrix();
+    // новый размер стирает холст: на паузе дорисуем один кадр, чтобы не осталось пустоты
+    if (this.holds.size && this.running) this.renderer.render(this.scene, this.camera);
   }
 
   private loop = (): void => {
-    if (!this.running) return;
-    requestAnimationFrame(this.loop);
+    if (!this.running || this.holds.size) {
+      this.raf = 0;
+      return;
+    }
+    this.raf = requestAnimationFrame(this.loop);
     const now = performance.now();
     const raw = (now - this.last) / 1000;
     this.last = now;
@@ -493,7 +518,7 @@ export class PlanetView {
     this.weather.update(t, dt);
     this.terrain.update(this.camera, this.viewH);
     this.life?.update(this.camera, alt, this.weather.wind, this.weatherAt);
-    this.space.update(t, this.renderer.getPixelRatio());
+    this.space.update(t, this.renderer.getPixelRatio(), this.camera);
     this.renderer.render(this.scene, this.camera);
   };
 

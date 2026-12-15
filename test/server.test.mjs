@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash, createHmac } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -185,4 +185,51 @@ test('бот: команда даёт ссылку на мини приложе�
     api.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('опрос мира: без изменений — 304 без тела; метка у каждого своя', async () => {
+  const first = await fetch(`${BASE}/api/world`, { headers: { 'x-init-data': initData(111) } });
+  const tag = first.headers.get('etag');
+  assert.ok(tag);
+  const same = await fetch(`${BASE}/api/world`, { headers: { 'x-init-data': initData(111), 'if-none-match': tag } });
+  assert.equal(same.status, 304);
+  assert.equal((await same.text()).length, 0);
+  // Денко с меткой Пупу получает свой вид целиком
+  const other = await fetch(`${BASE}/api/world`, { headers: { 'x-init-data': initData(222), 'if-none-match': tag } });
+  assert.equal(other.status, 200);
+  // после хода метка меняется
+  await call('/api/world/compat', 111, { id: 'c4', value: 3 });
+  const after = await fetch(`${BASE}/api/world`, { headers: { 'x-init-data': initData(111), 'if-none-match': tag } });
+  assert.equal(after.status, 200);
+});
+
+test('тесты через сервер: ответ второго скрыт до своего, гость тестов не видит и не отвечает', async () => {
+  const a = await call('/api/world/compat', 111, { id: 'c2', value: 1, guess: 0 });
+  assert.equal(a.status, 200);
+  assert.deepEqual(a.data.world.tests.compat.mine.c2, 1);
+  assert.deepEqual((await call('/api/world', 222)).data.tests.compat.theirs, {});
+  const b = await call('/api/world/compat', 222, { id: 'c2', value: 4, guess: 1 });
+  assert.equal(b.data.world.tests.compat.theirs.c2, 1);
+  assert.equal((await call('/api/world/compat', 111, { id: 'c2', value: 2, guess: 0 })).data.error, 'answer_locked');
+  assert.equal((await call('/api/world')).data.tests, null);
+  assert.equal((await call('/api/world/compat', 333, { id: 'c1', value: 1, guess: 1 })).status, 403);
+  // дилемма целиком: разные выборы → предложение → «да»
+  await call('/api/world/dilemma', 111, { id: 'd5', option: 0, why: 'не люблю ложиться в ссоре' });
+  await call('/api/world/dilemma', 222, { id: 'd5', option: 1 });
+  await call('/api/world/propose', 222, { id: 'd5', text: '15 минут на главное' });
+  const ok = await call('/api/world/respond', 111, { id: 'd5', ok: true });
+  assert.equal(ok.data.world.tests.dilemmas.d5.status, 'done');
+  assert.equal(ok.data.world.tests.dilemmas.d5.result.text, '15 минут на главное');
+});
+
+test('статика: сжатие и проверка по ETag', { skip: !existsSync(new URL('../dist/index.html', import.meta.url)) && 'нет dist/ (сначала npm run build)' }, async () => {
+  const res = await fetch(`${BASE}/`, { headers: { 'accept-encoding': 'br' } });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('content-encoding'), 'br');
+  assert.equal(res.headers.get('cache-control'), 'no-cache');
+  assert.match(await res.text(), /<div id="scene"/);
+  const again = await fetch(`${BASE}/`, { headers: { 'if-none-match': res.headers.get('etag') } });
+  assert.equal(again.status, 304);
+  // неизвестный путь — та же страница приложения
+  assert.equal((await fetch(`${BASE}/какой-то/путь`)).status, 200);
 });

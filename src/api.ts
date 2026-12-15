@@ -11,6 +11,50 @@ export interface Memory {
   answer: string;
   guessedBy: Player;
   at: number;
+  // Как угадали (в воспоминаниях до этих полей их нет).
+  tries?: number; // с какой попытки, считая все заходы
+  guess?: string; // что написал угадавший
+  matched?: string; // какой из вариантов автора подошёл
+  variants?: number; // сколько вариантов было
+  wrong?: string[]; // все неудачные догадки до этого
+}
+
+export type TestValue = number | number[] | Player | 'both';
+
+export interface DilemmaPick {
+  option: number; // -1 — свой вариант
+  own: string;
+  why: string;
+  at: number;
+}
+
+export interface Proposal {
+  by: Player;
+  text: string;
+  at: number;
+  reply: { ok: boolean; note: string; counter?: boolean; at: number } | null;
+}
+
+export interface DilemmaView {
+  status: 'pick' | 'talk' | 'done';
+  mine: DilemmaPick | null;
+  theirs: DilemmaPick | null;
+  theirPicked: boolean;
+  proposals: Proposal[];
+  result: { how: 'same' | 'compromise' | 'yield'; option?: number; own?: string; text?: string; by?: Player; at: number } | null;
+  past: { picks: Partial<Record<Player, DilemmaPick>>; result: DilemmaView['result']; at: number }[];
+}
+
+export interface TestsView {
+  compat: {
+    mine: Record<string, TestValue>;
+    myGuess: Record<string, TestValue>;
+    theirs: Record<string, TestValue>;
+    theirGuess: Record<string, TestValue>;
+    theirCount: number;
+    doneAt: Record<Player, number>;
+  };
+  dilemmas: Record<string, DilemmaView>;
 }
 
 export interface SectorView {
@@ -22,6 +66,7 @@ export interface SectorView {
   myAnswer?: string | null;
   myAttempts?: { left: number; blockedUntil: number; wrong: string[] };
   theirWrong?: string[];
+  missed?: string[];
   memories: (Memory | { id: string; theme: string })[];
 }
 
@@ -34,6 +79,7 @@ export interface WorldView {
   usedBankIds: string[];
   hiddenBankIds: string[];
   news: { at: number; text: string; sector?: number }[];
+  tests: TestsView | null;
 }
 
 export interface ActResult {
@@ -66,13 +112,28 @@ function headers(): Record<string, string> {
   return { 'content-type': 'application/json', 'x-init-data': tg?.initData ?? '', 'x-dev-as': devAs() };
 }
 
-export async function fetchWorld(): Promise<WorldView> {
-  const res = await fetch('/api/world', { headers: headers(), cache: 'no-store' });
+// Метка последнего полученного вида мира: сервер отвечает 304, если для этого человека ничего не поменялось.
+let worldTag = '';
+let tagFor = '';
+
+/** Свежий вид мира или null, если с прошлого раза ничего не изменилось. */
+export async function fetchWorld(): Promise<WorldView | null> {
+  const h = headers();
+  // Сменился игрок (отладка вне Telegram) — старая метка не подходит.
+  if (tagFor !== h['x-dev-as']) worldTag = '';
+  tagFor = h['x-dev-as'];
+  if (worldTag) h['if-none-match'] = worldTag;
+  const res = await fetch('/api/world', { headers: h, cache: 'no-store' });
+  if (res.status === 304) return null;
   if (!res.ok) throw new ApiError('http', `Сервер ответил ${res.status}`);
-  return res.json();
+  const data = (await res.json()) as WorldView;
+  worldTag = res.headers.get('etag') ?? '';
+  return data;
 }
 
-export async function act(action: 'capture' | 'guess' | 'answer' | 'edit' | 'look' | 'bank', body: object): Promise<ActResult> {
+export type Action = 'capture' | 'guess' | 'answer' | 'edit' | 'look' | 'bank' | 'compat' | 'dilemma' | 'propose' | 'respond' | 'yield' | 'redo';
+
+export async function act(action: Action, body: object): Promise<ActResult> {
   let res: Response;
   try {
     res = await fetch(`/api/world/${action}`, { method: 'POST', headers: headers(), body: JSON.stringify(body) });

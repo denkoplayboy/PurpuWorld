@@ -9,7 +9,7 @@
     "preview": "vite preview --host",
     "serve": "node server.mjs",
     "start": "npm run build && node server.mjs",
-    "test": "node --test test/game.test.mjs test/server.test.mjs",
+    "test": "node --test test/game.test.mjs test/tests.test.mjs test/server.test.mjs",
     "check": "npm test && npm run build"
   },
   "devDependencies": {

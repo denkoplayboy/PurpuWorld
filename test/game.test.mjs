@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   createWorld, captureNeutral, guess, answerPending, viewFor, matches, normalize, parseAnswer,
   NEUTRAL_LIMIT, LOCK_MS, BLOCK_MS, SECTOR_COUNT, GameError, reviveWorld, planetSummary, setLook, expireAwaiting,
-  editAnswer, setBankHidden,
+  editAnswer, setBankHidden, matchVariant, answerParts,
 } from '../shared/game.mjs';
 import { BANK, THEMES, genderize } from '../shared/questions.mjs';
 
@@ -235,4 +235,51 @@ test('сводка для «Отправить в чат» — только сч
   assert.match(text, /Денко — 2 сектора\n/);
   assert.match(text, /Свободно — 119 из 122/);
   for (const secret of ['Самарканд', 'пуэр', 'Красное', 'город']) assert.ok(!text.includes(secret));
+});
+
+test('воспоминание помнит, с какой попытки угадали, какой вариант подошёл и все промахи — за все заходы', () => {
+  const w = createWorld();
+  captureNeutral(w, 'pupu', 2, { question: { bankId: BANK[2].id }, answer: 'Кот / котик / котёнок' }, T0);
+  const t = T0 + LOCK_MS;
+  for (const g of ['кошка', 'пёс', 'хомяк']) guess(w, 'denko', 2, g, t); // три мимо — пауза
+  assert.deepEqual(viewFor(w, 'pupu', t).sectors[2].missed, ['кошка', 'пёс', 'хомяк']);
+  guess(w, 'denko', 2, 'попугай', t + BLOCK_MS);
+  // и угадывающий, и владелец видят все промахи по этому факту, гость — нет
+  assert.deepEqual(viewFor(w, 'denko', t + BLOCK_MS).sectors[2].missed, ['кошка', 'пёс', 'хомяк', 'попугай']);
+  assert.equal(viewFor(w, null, t + BLOCK_MS).sectors[2].missed, undefined);
+  const r = guess(w, 'denko', 2, 'катик', t + BLOCK_MS); // опечатка в «котик»
+  assert.equal(r.correct, true);
+  assert.equal(r.memory.tries, 5);
+  assert.equal(r.memory.matched, 'котик');
+  assert.equal(r.memory.variants, 3);
+  assert.equal(r.memory.guess, 'катик');
+  assert.deepEqual(r.memory.wrong, ['кошка', 'пёс', 'хомяк', 'попугай']);
+  assert.deepEqual(w.sectors[2].missed, []);
+});
+
+test('точное совпадение важнее опечатки, повторы вариантов не считаются', () => {
+  assert.equal(matchVariant('коты', parseAnswer('кот / коты').variants), 'коты');
+  assert.deepEqual(answerParts('Кот / кот /  котик / '), ['Кот', 'котик']);
+  const w = createWorld();
+  captureNeutral(w, 'denko', 4, { question: { bankId: BANK[4].id }, answer: 'Море' }, T0);
+  const m = guess(w, 'pupu', 4, 'море', T0 + LOCK_MS).memory;
+  assert.equal(m.tries, 1);
+  assert.equal(m.variants, 1);
+  assert.deepEqual(m.wrong, []);
+});
+
+test('после правки ответа старые промахи в воспоминание не попадают; старый мир без списка промахов читается', () => {
+  const w = createWorld();
+  captureNeutral(w, 'pupu', 9, { question: { bankId: BANK[9].id }, answer: 'один' }, T0);
+  guess(w, 'denko', 9, 'два', T0 + LOCK_MS);
+  editAnswer(w, 'pupu', 9, 'три', T0 + LOCK_MS);
+  assert.deepEqual(w.sectors[9].missed, []);
+  guess(w, 'denko', 9, 'четыре', T0 + LOCK_MS);
+  // мир из прошлой версии: промахи лежали только в попытках
+  const old = JSON.parse(JSON.stringify(w));
+  delete old.sectors[9].missed;
+  delete old.tests;
+  const back = reviveWorld(old);
+  assert.deepEqual(back.sectors[9].missed, ['четыре']);
+  assert.deepEqual(back.tests.compat.answers, { pupu: {}, denko: {} });
 });
