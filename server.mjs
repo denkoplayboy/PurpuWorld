@@ -9,7 +9,8 @@ import { promisify } from 'node:util';
 import { brotliCompress, gzip, gzipSync, constants as zlib } from 'node:zlib';
 import {
   createWorld, reviveWorld, viewFor, captureNeutral, guess, answerPending, editAnswer, setBankHidden, setLook, planetSummary, expireAwaiting,
-  compatAnswer, dilemmaPick, dilemmaPropose, dilemmaRespond, dilemmaYield, dilemmaRedo, iqStart, iqAnswer, iqReview, expireIq, GameError,
+  compatAnswer, dilemmaPick, dilemmaPropose, dilemmaRespond, dilemmaYield, dilemmaRedo, iqStart, iqAnswer, iqReview, expireIq,
+  whoAnswer, whoNext, whoNewGame, GameError, PLAYERS, NAMES,
 } from './shared/game.mjs';
 
 const PORT = Number(process.env.PORT ?? 8080);
@@ -39,6 +40,12 @@ let botUsername = '';
 const INIT_DATA_TTL_S = 24 * 3600;
 // Команды бота, на которые он присылает ссылку на мини приложение.
 const APP_COMMANDS = ['start', 'planet', 'app'];
+// Совместное сердечко: пока палец на сердечке, клиент раз в секунду подтверждает «держу». Без подтверждения
+// дольше HOLD_TTL_MS сервер сам считает, что отпустили (пропала сеть, закрыли приложение) — «держу» не залипает.
+const HOLD_TTL_MS = Number(process.env.HOLD_TTL_MS) || 3000;
+// Сколько живой запрос ждёт перемен, прежде чем ответить «ничего нового» (меньше таймаутов прокси).
+const LIVE_WAIT_MS = Number(process.env.LIVE_WAIT_MS) || 25_000;
+const MAX_WAITERS = 200;
 
 /**
  * JSON-файл на томе: чтение с защитой от порчи и запись по очереди через временный файл.
@@ -343,6 +350,8 @@ async function readBody(req, limit = 8192) {
 }
 
 async function handleApi(req, res) {
+  const path = new URL(req.url, 'http://localhost').pathname;
+  if (path === '/api/hearts/hold') return handleHold(req, res);
   if (req.method === 'GET') return sendJson(res, 200, { hearts });
 
   if (req.method === 'POST') {
@@ -363,10 +372,106 @@ async function handleApi(req, res) {
 
     hearts += count;
     heartsFile.schedule();
+    liveChanged();
     return sendJson(res, 200, { hearts });
   }
 
   res.writeHead(405).end();
+}
+
+// ───────── живой канал ─────────
+// Один долгий запрос GET /api/live?v=<метка> на открытое приложение: сервер отвечает сразу, если с метки что-то
+// поменялось, иначе ждёт перемен до LIVE_WAIT_MS. Перемены — сердечки, кто держит сердечко, и ход в мире (rev):
+// по нему клиент сразу забирает свежий вид мира обычным GET /api/world (с ETag). Всё это — только в памяти.
+const BOOT = randomUUID().slice(0, 8); // после перезапуска сервера старые метки не совпадут ни с одной новой
+let liveSeq = 0;
+let rev = 0; // номер хода в мире: растёт после каждого успешного действия
+const holds = { pupu: 0, denko: 0 }; // до какого момента человек держит сердечко (0 — не держит)
+const holdMark = { pupu: null, denko: null }; // последний принятый запрос { sid, seq }: опоздавший не перебьёт новый
+let togetherSince = 0; // с какого момента держат оба
+let holdTimer = null;
+const waiters = new Set();
+
+function liveState(now = Date.now()) {
+  const holding = { pupu: holds.pupu > now, denko: holds.denko > now };
+  return {
+    v: `${BOOT}.${liveSeq}`,
+    now,
+    hearts,
+    rev,
+    holding,
+    count: Number(holding.pupu) + Number(holding.denko),
+    together: togetherSince ? now - togetherSince : 0,
+  };
+}
+
+function liveChanged() {
+  liveSeq += 1;
+  const state = liveState();
+  for (const done of [...waiters]) done(state);
+}
+
+const heldKey = () => PLAYERS.map((p) => holds[p] > 0).join();
+
+/**
+ * Снять просроченные «держу», пересчитать «держат оба», завести таймер на ближайшую просрочку и, если кто-то взял
+ * или отпустил сердечко, разбудить ждущих. before — кто держал до изменения.
+ */
+function settleHolds(now, before = heldKey()) {
+  for (const p of PLAYERS) if (holds[p] && holds[p] <= now) holds[p] = 0;
+  const both = holds.pupu > 0 && holds.denko > 0;
+  togetherSince = both ? togetherSince || now : 0;
+  clearTimeout(holdTimer);
+  holdTimer = null;
+  const next = Math.min(...PLAYERS.map((p) => holds[p] || Infinity));
+  if (next < Infinity) holdTimer = setTimeout(() => settleHolds(Date.now()), next - now + 5);
+  if (heldKey() !== before) liveChanged();
+}
+
+// POST /api/hearts/hold { holding, sid, seq } — «держу» / «отпустил». Только игроки (гостям — 403, старой подписи — 401).
+async function handleHold(req, res) {
+  if (req.method !== 'POST') return res.writeHead(405).end();
+  const player = identify(req);
+  if (player === EXPIRED) return sendJson(res, 401, EXPIRED_BODY);
+  if (!player) return sendJson(res, 403, { error: 'forbidden', message: `Держать сердечко могут только ${NAMES.pupu} и ${NAMES.denko}` });
+  let body;
+  try {
+    body = JSON.parse(await readBody(req, 1024));
+  } catch {
+    return sendJson(res, 400, { error: 'bad request' });
+  }
+  const now = Date.now();
+  const sid = typeof body?.sid === 'string' ? body.sid.slice(0, 40) : '';
+  const seq = Number.isSafeInteger(body?.seq) ? body.seq : 0;
+  const mark = holdMark[player];
+  // Запрос с того же устройства, но старше уже принятого (сеть переставила их местами), — не в счёт.
+  if (!(sid && mark && mark.sid === sid && seq <= mark.seq)) {
+    const before = heldKey();
+    holdMark[player] = { sid, seq };
+    holds[player] = body?.holding === true ? now + HOLD_TTL_MS : 0;
+    settleHolds(now, before);
+  }
+  return sendJson(res, 200, { ...liveState(now), waited: 0 });
+}
+
+// GET /api/live?v=<метка> — долгий запрос (см. выше). Открыт и гостям: кто держит сердечко — не секрет.
+async function handleLive(req, res) {
+  if (req.method !== 'GET') return res.writeHead(405).end();
+  const v = new URL(req.url, 'http://localhost').searchParams.get('v') ?? '';
+  const start = Date.now();
+  const state = liveState(start);
+  if (v !== state.v || waiters.size >= MAX_WAITERS) return sendJson(res, 200, { ...state, waited: 0 });
+  const done = (s) => {
+    clearTimeout(timer);
+    waiters.delete(done);
+    if (!res.writableEnded) sendJson(res, 200, { ...s, waited: Date.now() - start });
+  };
+  const timer = setTimeout(() => done(liveState()), LIVE_WAIT_MS);
+  waiters.add(done);
+  res.on('close', () => {
+    clearTimeout(timer);
+    waiters.delete(done);
+  });
 }
 
 // Игра: GET /api/world — вид мира для этого человека; POST /api/world/<действие> — ход.
@@ -388,7 +493,13 @@ const ACTIONS = {
   iqstart: (p, b, now) => iqStart(world, p, { round: b.round }, now),
   iqanswer: (p, b, now) => iqAnswer(world, p, { round: b.round, n: b.n, pick: b.pick ?? null }, now),
   iqreview: (p, b) => iqReview(world, p, { round: b.round }),
+  // «Кто из нас?»
+  who: (p, b, now) => whoAnswer(world, p, { id: b.id, pick: b.pick }, now),
+  'who-next': (p, b, now) => whoNext(world, p, now),
+  'who-new': (p, b, now) => whoNewGame(world, p, now),
 };
+// Действия, которые только читают мир: ни сохранять, ни будить второго незачем.
+const READ_ONLY = new Set(['iqreview']);
 
 /**
  * Метка вида мира для опроса: если с прошлого раза для этого человека ничего не поменялось, отвечаем 304 без тела —
@@ -404,7 +515,11 @@ async function handleWorld(req, res) {
   const player = identify(req);
   if (player === EXPIRED) return sendJson(res, 401, EXPIRED_BODY);
   const aged = [expireAwaiting(world, Date.now()), expireIq(world, Date.now())];
-  if (aged.includes(true)) worldFile.schedule();
+  if (aged.includes(true)) {
+    worldFile.schedule();
+    rev += 1;
+    liveChanged(); // вышло время — второй увидит это сразу
+  }
   if (req.method === 'GET' && url.pathname === '/api/world') {
     const view = viewFor(world, player, Date.now());
     const tag = worldTag(view);
@@ -424,10 +539,15 @@ async function handleWorld(req, res) {
   const now = Date.now();
   try {
     const result = action(player, body ?? {}, now);
-    worldFile.schedule();
-    // Вместе с результатом отдаём свежий вид мира — клиенту не нужен второй запрос.
+    if (!READ_ONLY.has(name)) {
+      worldFile.schedule();
+      rev += 1;
+      liveChanged(); // второй игрок узнает о ходе сразу, а не при следующем опросе
+    }
+    // Вместе с результатом отдаём свежий вид мира — клиенту не нужен второй запрос. tag — его метка для опроса.
     const extra = result && 'correct' in result ? { correct: result.correct, attemptsLeft: result.attemptsLeft, blockedUntil: result.blockedUntil, need: result.need, memory: result.memory } : result?.review ? { review: result.review } : {};
-    return sendJson(res, 200, { ok: true, ...extra, world: viewFor(world, player, now) }, req);
+    const view = viewFor(world, player, now);
+    return sendJson(res, 200, { ok: true, ...extra, world: view, tag: worldTag(view), rev }, req);
   } catch (e) {
     if (e instanceof GameError) return sendJson(res, 409, { error: e.code, message: e.message });
     throw e;
@@ -533,6 +653,8 @@ const server = createServer((req, res) => {
   const url = req.url ?? '/';
   const handler = url.startsWith('/api/world')
     ? handleWorld
+    : url.startsWith('/api/live')
+    ? handleLive
     : url.startsWith('/api/hearts')
     ? handleApi
     : url.startsWith('/api/share')

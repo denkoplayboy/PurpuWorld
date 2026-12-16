@@ -125,3 +125,40 @@ export function pop(el: HTMLElement): void {
   const r = fx.at(el, 0.5, 0.5);
   fx.ticks(r.x + r.w / 2 + 6, r.y - r.h / 2, { n: 3, r: 12 });
 }
+
+/**
+ * «Кто из нас?», ответы открылись. same — назвали одного и того же: хлопок «дай пять», искры обоими цветами;
+ * mutual — показали друг на друга: блики-сердечки и «ЧМОК!»; self — каждый на себя: шутливое «БАЦ!».
+ */
+export function whoReveal(x: number, y: number, kind: 'same' | 'mutual' | 'self', a: string, b: string): void {
+  const fx = S();
+  if (!fx) return;
+  if (kind === 'same') {
+    tint(a);
+    fx.burst(x, y, { r: 54, spikes: 14 });
+    fx.later(50, () => fx.ring(x, y + 4, { rx: 88, ry: 26, w: 6 }));
+    fx.later(70, () => {
+      tint(b);
+      fx.shards(x, y, { n: 10, speed: 280, size: 6 });
+    });
+    fx.later(160, () => fx.kira(x - 70, y - 30, { r: 11 }));
+    fx.later(240, () => fx.kira(x + 72, y - 22, { r: 13 }));
+    fx.later(40, () => word('ХЛОП!', x, y - 62, { size: 42, color: '#fff6c2' }));
+    fx.later(120, () => tint(a));
+    return;
+  }
+  if (kind === 'mutual') {
+    tint('#ff7ac8');
+    fx.kira(x, y - 6, { r: 15 });
+    fx.later(110, () => fx.kira(x - 46, y - 34, { r: 10 }));
+    fx.later(200, () => fx.kira(x + 44, y - 40, { r: 12 }));
+    fx.donut(x, y, { r: 20, vx: 0, vy: -50 });
+    fx.later(60, () => word('ЧМОК!', x, y - 66, { size: 38, color: '#ffd1ec', rot: 0.08 }));
+    return;
+  }
+  tint('#facc15');
+  fx.wob(x - 46, y, { dir: -1, r: 16 });
+  fx.wob(x + 46, y, { dir: 1, r: 16 });
+  fx.later(40, () => fx.burst(x, y, { r: 30, spikes: 9 }));
+  fx.later(50, () => word('БАЦ!', x, y - 58, { size: 38, color: '#fff1a8', rot: -0.1 }));
+}

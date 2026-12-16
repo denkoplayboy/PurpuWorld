@@ -4,7 +4,8 @@ import { PlanetView, styleCode, type CellPaint, type MemoryPin } from './planet/
 import { saveChoice, type QualityName } from './planet/quality';
 import { fetchWorld, act, whenExpired, ApiError, insideTelegram, devAs, setDevAs, type Action, type Player, type WorldView, type SectorView, type Memory } from './api';
 import { hourIn, skyAt, TIMEZONES } from './daynight';
-import { setupHearts, heartsVisible } from './hearts';
+import { setupHearts, heartsVisible, heartsRefresh } from './hearts';
+import { setupLive, onLive } from './live';
 import * as fx from './fx';
 import { setupTests } from './tests';
 import { ACTIVE_BANK, BANK, THEMES, genderize } from '../shared/questions.mjs';
@@ -186,6 +187,7 @@ function applyWorld(w: WorldView): void {
   if (tab === 'hearts') renderNews();
   tests.refresh();
   renderBadge();
+  heartsRefresh();
   maybePromptPending();
   updateSky();
 }
@@ -788,6 +790,7 @@ const tests = setupTests({
   toast,
   haptic,
   rendered: () => planet.pause('typing', isTyping()),
+  changed: () => renderBadge(),
 });
 
 function setScreen(m: typeof screenMode): void {
@@ -1119,7 +1122,12 @@ setupStage();
 setupChrome();
 setupSheet();
 setupSettings();
-setupHearts();
+setupHearts({
+  me: () => world?.me ?? null,
+  colors: () => (world ? { pupu: world.players.pupu.color, denko: world.players.denko.color } : null),
+  lite: () => planet.quality.name === 'low',
+  toast,
+});
 setTab('world');
 updateSky();
 setInterval(tickTime, 15_000);
@@ -1131,7 +1139,21 @@ void refresh().then(() => {
     setTimeout(() => ($('hint').hidden = true), 7000);
   }
 });
-// Пока приложение открыто, подтягиваем ходы второго игрока.
+// Ходы второго игрока: живой канал сообщает о каждом ходе сразу (номер хода rev), и мы забираем вид мира.
+// Редкий опрос остаётся запасным путём — на случай, если канал прервался.
+let liveRev = -1;
+let revTimer = 0;
+const refreshSoon = () => {
+  clearTimeout(revTimer);
+  revTimer = window.setTimeout(() => (busy ? refreshSoon() : void refresh()), busy ? 500 : 0);
+};
+onLive((s) => {
+  if (s.rev === liveRev) return;
+  const first = liveRev < 0;
+  liveRev = s.rev;
+  if (!first) refreshSoon();
+});
+setupLive();
 setInterval(() => {
   if (document.visibilityState === 'visible' && !busy) void refresh();
 }, 8000);
