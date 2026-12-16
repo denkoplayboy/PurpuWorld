@@ -34,7 +34,7 @@ const call = async (path, user, body) => {
 const BROKEN = '{"version":1,"sectors":[{"id":0,"owner":"pupu"'; // обрезанный файл
 
 // Остановить сервер и дождаться выхода: иначе он может дописать файл, пока каталог уже удаляется.
-const stop = (p) => (p.exitCode !== null ? Promise.resolve() : new Promise((r) => (p.once('exit', r), p.kill())));
+const stop = (p) => (p.exitCode !== null || p.signalCode !== null ? Promise.resolve() : new Promise((r) => (p.once('exit', r), p.kill())));
 
 async function startServer(dir, port, env = {}) {
   const p = spawn(process.execPath, ['server.mjs'], {
@@ -79,7 +79,7 @@ test('гость не может ходить, подделка подписи �
   assert.equal(forged.status, 403);
 });
 
-test('ход Пупу виден Денко без ответа', async () => {
+test('ход Ани виден Денко без ответа', async () => {
   const r = await call('/api/world/capture', 111, { sector: 3, question: { bankId: 'q5' }, answer: 'Секретный-ответ' });
   assert.equal(r.status, 200);
   assert.equal(r.data.world.sectors[3].owner, 'pupu');
@@ -93,7 +93,11 @@ test('ход Пупу виден Денко без ответа', async () => {
 
 test('устаревшая подпись initData и имена из прототипа не проходят', async () => {
   const old = await fetch(`${BASE}/api/world`, { headers: { 'x-init-data': initData(111, 2 * 24 * 3600) } });
-  assert.equal((await old.json()).me, null);
+  // не гость и не подделка, а слишком давно открытое приложение: клиент попросит открыть его заново
+  assert.equal(old.status, 401);
+  assert.equal((await old.json()).error, 'expired');
+  const hearts = await fetch(`${BASE}/api/hearts`, { method: 'POST', body: JSON.stringify({ count: 1, initData: initData(111, 2 * 24 * 3600) }) });
+  assert.equal(hearts.status, 401);
   for (const name of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
     assert.equal((await call(`/api/world/${name}`, 111, {})).status, 404, name);
   }
@@ -154,7 +158,7 @@ test('бот: команда даёт ссылку на мини приложе�
     assert.equal(byName('setChatMenuButton').menu_button.web_app.url, 'https://planet.example');
     assert.equal(byName('setMyCommands').commands[0].command, 'planet');
 
-    // секретный ответ Пупу не должен попасть ни в одно сообщение
+    // секретный ответ Ани не должен попасть ни в одно сообщение
     const headers = { 'content-type': 'application/json', 'x-init-data': initData(111) };
     await fetch(`${base}/api/world/capture`, { method: 'POST', headers, body: JSON.stringify({ sector: 7, question: { custom: 'Тайна?' }, answer: 'Сокровище' }) });
 
@@ -172,7 +176,7 @@ test('бот: команда даёт ссылку на мини приложе�
 
     const inline = await (await hook({ inline_query: { id: 'iq', from: { id: 333 } } })).json();
     const caption = inline.results[0].caption;
-    assert.match(caption, /Пупу — 1 сектор\n💚 Денко — 0 секторов\n⚪ Свободно — 121 из 122/);
+    assert.match(caption, /Аня — 1 сектор\n💚 Денко — 0 секторов\n⚪ Свободно — 121 из 122/);
     const share = await fetch(`${base}/api/share`, { method: 'POST', headers, body: JSON.stringify({ initData: initData(111) }) });
     assert.equal((await share.json()).id, 'prep1');
     assert.equal(byName('savePreparedInlineMessage').result.caption, caption);
@@ -194,7 +198,7 @@ test('опрос мира: без изменений — 304 без тела; м
   const same = await fetch(`${BASE}/api/world`, { headers: { 'x-init-data': initData(111), 'if-none-match': tag } });
   assert.equal(same.status, 304);
   assert.equal((await same.text()).length, 0);
-  // Денко с меткой Пупу получает свой вид целиком
+  // Денко с меткой Ани получает свой вид целиком
   const other = await fetch(`${BASE}/api/world`, { headers: { 'x-init-data': initData(222), 'if-none-match': tag } });
   assert.equal(other.status, 200);
   // после хода метка меняется
@@ -232,4 +236,25 @@ test('статика: сжатие и проверка по ETag', { skip: !exis
   assert.equal(again.status, 304);
   // неизвестный путь — та же страница приложения
   assert.equal((await fetch(`${BASE}/какой-то/путь`)).status, 200);
+});
+
+test('сердечки: повреждённый файл откладывается в копию, целый при остановке не переписывается', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'purpu-hearts-'));
+  const file = join(dir, 'hearts.json');
+  writeFileSync(file, '{"hearts": 12');
+  let p = await startServer(dir, PORT + 3000);
+  try {
+    const bad = readdirSync(dir).find((f) => f.startsWith('hearts.json.bad-'));
+    assert.ok(bad);
+    assert.equal(readFileSync(join(dir, bad), 'utf8'), '{"hearts": 12');
+    await stop(p);
+    writeFileSync(file, '{ "hearts": 77 }');
+    p = await startServer(dir, PORT + 3000);
+    assert.equal((await (await fetch(`http://127.0.0.1:${PORT + 3000}/api/hearts`)).json()).hearts, 77);
+    await stop(p);
+    assert.equal(readFileSync(file, 'utf8'), '{ "hearts": 77 }');
+  } finally {
+    await stop(p);
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

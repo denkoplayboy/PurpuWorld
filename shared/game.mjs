@@ -1,12 +1,16 @@
 // Правила игры «захват секторов». Чистые функции над объектом мира: без сети, файлов и часов
 // (текущее время передаётся параметром now), поэтому всё легко проверить тестами.
 import { BANK, BANK_BY_ID, THEMES } from './questions.mjs';
+import { NAMES, named, about, renameOldNews } from './names.mjs';
+import { SECTOR_COUNT } from './planet.mjs';
+import { sameForms } from './forms.mjs';
+import { IQ_ROUNDS, IQ_ROUND_BY_ID, IQ_PER_ROUND, iqPoints } from './iq.mjs';
+import { IQ_BANK } from './iq-bank.mjs';
 import { COMPAT, COMPAT_BY_ID, DILEMMA_BY_ID, cleanValue, MAX_WHY, MAX_PROPOSAL, MAX_OWN } from './tests.mjs';
 
 export const PLAYERS = /** @type {const} */ (['pupu', 'denko']);
-export const NAMES = { pupu: 'Пупу', denko: 'Денко' };
-// Число секторов совпадает с сеткой на клиенте (src/planet/grid.ts).
-export const SECTOR_COUNT = 122;
+export { NAMES };
+export { SECTOR_COUNT };
 // Из нейтральных каждый может захватить не больше половины планеты.
 export const NEUTRAL_LIMIT = Math.floor(SECTOR_COUNT / 2);
 export const HOUR = 3600_000;
@@ -54,6 +58,8 @@ function emptyTests() {
     compat: { answers: { pupu: {}, denko: {} }, guesses: { pupu: {}, denko: {} }, doneAt: { pupu: 0, denko: 0 } },
     // { [id]: { picks: { pupu?: { option, own, why, at } }, status: 'pick'|'talk'|'done', proposals: [], result, past: [] } }
     dilemmas: {},
+    // «Битва умов»: { [раунд]: { pupu?: { answers: [{ pick, ms }], cur: { at }|null, doneAt }, denko?: … } }
+    iq: {},
   };
 }
 
@@ -107,12 +113,13 @@ export function editDistance(a, b) {
   return d[A.length][B.length];
 }
 
-// Какой вариант ответа подошёл: точно после нормализации, а для слов от 5 букв прощается одна опечатка.
+// Какой вариант ответа подошёл: точно после нормализации, в другом падеже или числе («гора» — «в горах»),
+// а для слов от 5 букв прощается ещё и одна опечатка.
 // Точное совпадение важнее опечатки: у «кот / коты» догадка «коты» — это «коты», а не «кот» с опечаткой.
 export function matchVariant(guess, variants) {
   const g = normalize(guess);
   if (!g) return null;
-  return variants.find((v) => v === g) ?? variants.find((v) => Math.min([...v].length, [...g].length) >= 5 && editDistance(v, g) <= 1) ?? null;
+  return variants.find((v) => v === g) ?? variants.find((v) => sameForms(v, g)) ?? variants.find((v) => Math.min([...v].length, [...g].length) >= 5 && editDistance(v, g) <= 1) ?? null;
 }
 
 export const matches = (guess, variants) => matchVariant(guess, variants) !== null;
@@ -140,12 +147,20 @@ function usedBankIds(world) {
   return used;
 }
 
+/** Вопросы банка, ответ игрока на которые уже открыт воспоминанием: второй угадал бы их наверняка. */
+function toldBankIds(world, player) {
+  const told = new Set();
+  for (const s of world.sectors) for (const m of s.memories) if (m.about === player && m.bankId) told.add(m.bankId);
+  return told;
+}
+
 // Вопрос из банка { bankId } или свой { custom, theme }.
-function resolveQuestion(world, question) {
+function resolveQuestion(world, question, player) {
   if (question && typeof question.bankId === 'string') {
     const q = BANK_BY_ID.get(question.bankId);
     if (!q) throw new GameError('bad_question', 'Такого вопроса нет');
     if (usedBankIds(world).has(q.id)) throw new GameError('question_used', 'Этот вопрос уже занят другим сектором');
+    if (toldBankIds(world, player).has(q.id)) throw new GameError('question_told', 'Твой ответ на этот вопрос уже в альбоме — возьми другой');
     if (world.hiddenBank.includes(q.id)) throw new GameError('question_hidden', 'Этот вопрос убрали из банка');
     return { bankId: q.id, text: q.text, theme: q.theme, custom: false };
   }
@@ -171,11 +186,14 @@ export function captureNeutral(world, player, sectorId, { question, answer }, no
   const s = sectorOf(world, sectorId);
   if (s.owner) throw new GameError('not_neutral', 'Сектор уже занят');
   const me = world.players[player];
-  if (me.neutralCaptures >= NEUTRAL_LIMIT) {
+  // Опустевший сектор (в нём уже есть воспоминания) можно занять сверх своей половины: иначе, когда обе половины
+  // разобраны, он остался бы ничьим навсегда.
+  const emptied = s.memories.length > 0;
+  if (!emptied && me.neutralCaptures >= NEUTRAL_LIMIT) {
     throw new GameError('neutral_limit', 'Твоя половина планеты уже занята — дальше только отвоёвывать');
   }
   const parsed = parseAnswer(answer);
-  const q = resolveQuestion(world, question);
+  const q = resolveQuestion(world, question, player);
   s.owner = player;
   s.q = q;
   s.answers = { [player]: parsed };
@@ -183,7 +201,7 @@ export function captureNeutral(world, player, sectorId, { question, answer }, no
   s.lockedUntil = now + LOCK_MS;
   s.attempts = {};
   s.missed = [];
-  me.neutralCaptures += 1;
+  if (!emptied) me.neutralCaptures += 1;
   addNews(world, now, `${NAMES[player]} ${player === 'pupu' ? 'заняла' : 'занял'} сектор ${num(s)}`, s.id);
   return { sector: s };
 }
@@ -206,6 +224,12 @@ export function guess(world, player, sectorId, text, now) {
 
   const hit = matchVariant(g, s.answers[owner].variants);
   if (hit === null) {
+    // Та же неверная догадка (или её форма) ничего нового не проверяет — попытку не тратим. Это же спасает,
+    // когда связь оборвалась после хода и человек отправил догадку ещё раз.
+    const n = normalize(g);
+    if ([...(s.missed ?? []), ...att.wrong].some((w) => normalize(w) === n || sameForms(normalize(w), n))) {
+      throw new GameError('already_tried', 'Это уже пробовали — не то. Попытка не потрачена');
+    }
     att.n += 1;
     att.wrong.push(g);
     (s.missed ??= []).push(g);
@@ -223,6 +247,7 @@ export function guess(world, player, sectorId, text, now) {
     id: `m${++world.seq}`,
     sector: s.id,
     question: s.q.text,
+    bankId: s.q.bankId,
     theme: s.q.theme,
     about: owner,
     answer: raw,
@@ -238,7 +263,8 @@ export function guess(world, player, sectorId, text, now) {
   s.memories.push(memory);
   s.missed = [];
   // Если угадавший уже отвечал на этот вопрос — нужен новый вопрос, иначе он отвечает на этот же.
-  const need = s.answers[player] ? 'new' : 'same';
+  const told = s.q.bankId !== null && toldBankIds(world, player).has(s.q.bankId);
+  const need = s.answers[player] || told ? 'new' : 'same';
   s.owner = player;
   s.awaiting = need;
   s.lockedUntil = now + LOCK_MS;
@@ -248,7 +274,7 @@ export function guess(world, player, sectorId, text, now) {
     s.answers = {};
   }
   const verb = player === 'pupu' ? 'угадала' : 'угадал';
-  addNews(world, now, `${NAMES[player]} ${verb} факт о ${owner === 'pupu' ? 'Пупу' : 'Денко'} и отвоевал${player === 'pupu' ? 'а' : ''} сектор ${num(s)} — там выросло воспоминание (${THEMES[memory.theme].building})`, s.id);
+  addNews(world, now, `${NAMES[player]} ${verb} факт ${about(owner)} и отвоевал${player === 'pupu' ? 'а' : ''} сектор ${num(s)} — там выросло воспоминание (${THEMES[memory.theme].building})`, s.id);
   return { correct: true, memory, need };
 }
 
@@ -280,7 +306,7 @@ export function answerPending(world, player, sectorId, { question, answer }, now
   if (s.owner !== player || !s.awaiting) throw new GameError('not_awaiting', 'Здесь ничего не ждёт ответа');
   const parsed = parseAnswer(answer);
   if (s.awaiting === 'new') {
-    s.q = resolveQuestion(world, question);
+    s.q = resolveQuestion(world, question, player);
     s.answers = { [player]: parsed };
   } else {
     s.answers[player] = parsed;
@@ -365,7 +391,7 @@ export function compatAnswer(world, player, { id, value, guess: prediction }, no
   if (!c.doneAt[player] && COMPAT.every((x) => Object.hasOwn(c.answers[player], x.id))) {
     c.doneAt[player] = now;
     const went = `${NAMES[player]} ${player === 'pupu' ? 'прошла' : 'прошёл'} тест «Мы»`;
-    addNews(world, now, c.doneAt[rival] ? `${went} — результаты открыты обоим` : `${went}. Очередь ${NAMES[rival]}`);
+    addNews(world, now, c.doneAt[rival] ? `${went} — результаты открыты обоим` : `${went}. Очередь ${named(rival, 'gen')}`);
   }
   return { compat: id };
 }
@@ -396,13 +422,13 @@ export function dilemmaPick(world, player, { id, option, own, why }, now) {
   if (!rival) return { dilemma: id };
   const mine = st.picks[player];
   const same = mine.option >= 0 ? mine.option === rival.option : rival.option === -1 && normalize(mine.own) === normalize(rival.own);
-  if (same) settle(world, d, st, { how: 'same', option: mine.option, own: mine.own }, now, 'Пупу и Денко сразу выбрали одно и то же');
+  if (same) settle(world, d, st, { how: 'same', option: mine.option, own: mine.own }, now, 'Аня и Денко сразу выбрали одно и то же');
   else st.status = 'talk';
   return { dilemma: id };
 }
 
 /** Предложить компромисс. Если второй предлагал своё и ждал ответа, новое предложение — встречное. */
-export function dilemmaPropose(world, player, { id, text: t }, now) {
+export function dilemmaPropose(world, player, { id, text: t, at }, now) {
   const { st } = dilemmaOf(world, id);
   if (st.status !== 'talk') throw new GameError('not_talk', 'Здесь сейчас не о чем договариваться');
   const proposal = text(t, MAX_PROPOSAL, 'Предложение');
@@ -413,6 +439,7 @@ export function dilemmaPropose(world, player, { id, text: t }, now) {
       last.at = now;
       return { dilemma: id };
     }
+    sameProposal(last, at);
     last.reply = { ok: false, note: '', counter: true, at: now };
   }
   st.proposals.push({ by: player, text: proposal, at: now, reply: null });
@@ -420,13 +447,19 @@ export function dilemmaPropose(world, player, { id, text: t }, now) {
   return { dilemma: id };
 }
 
+/** Отвечают на то предложение, которое было на экране: пока человек думал, второй мог его поправить. */
+function sameProposal(last, at) {
+  if (at != null && at !== last.at) throw new GameError('proposal_changed', 'Предложение изменилось — посмотри ещё раз');
+}
+
 /** Ответ на предложение второго: «да» — договорились, «нет» (можно с пояснением) — ищете дальше. */
-export function dilemmaRespond(world, player, { id, ok, note }, now) {
+export function dilemmaRespond(world, player, { id, ok, note, at }, now) {
   const { d, st } = dilemmaOf(world, id);
   const last = st.proposals.at(-1);
   if (st.status !== 'talk' || !last || last.reply || last.by === player) throw new GameError('no_proposal', 'Нет предложения, которое ждёт твоего ответа');
+  sameProposal(last, at);
   last.reply = { ok: ok === true, note: text(note, MAX_WHY, 'Пояснение', false), at: now };
-  if (ok === true) settle(world, d, st, { how: 'compromise', text: last.text, by: last.by }, now, 'Пупу и Денко нашли компромисс');
+  if (ok === true) settle(world, d, st, { how: 'compromise', text: last.text, by: last.by }, now, 'Аня и Денко нашли компромисс');
   return { dilemma: id };
 }
 
@@ -435,7 +468,7 @@ export function dilemmaYield(world, player, { id }, now) {
   const { d, st } = dilemmaOf(world, id);
   if (st.status !== 'talk') throw new GameError('not_talk', 'Здесь сейчас не о чем договариваться');
   const theirs = st.picks[other(player)];
-  settle(world, d, st, { how: 'yield', by: player, option: theirs.option, own: theirs.own }, now, `${NAMES[player]} ${player === 'pupu' ? 'согласилась' : 'согласился'} с выбором ${NAMES[other(player)]}`);
+  settle(world, d, st, { how: 'yield', by: player, option: theirs.option, own: theirs.own }, now, `${NAMES[player]} ${player === 'pupu' ? 'согласилась' : 'согласился'} с выбором ${named(other(player), 'gen')}`);
   return { dilemma: id };
 }
 
@@ -449,6 +482,140 @@ export function dilemmaRedo(world, player, { id }, now) {
   st.result = null;
   st.status = 'pick';
   return { dilemma: id };
+}
+
+// ───────── «Битва умов» ─────────
+
+const IQ_HALF = IQ_PER_ROUND / 2;
+const IQ_GRACE_MS = 2000; // ответ на последней секунде может задержаться в сети
+
+function iqSide(world, roundId, player, create = false) {
+  if (typeof roundId !== 'string' || !IQ_ROUND_BY_ID.has(roundId)) throw new GameError('bad_round', 'Такого раунда нет');
+  const r = create ? (world.tests.iq[roundId] ??= {}) : world.tests.iq[roundId];
+  if (create && !r[player]) r[player] = { answers: [], cur: null, doneAt: 0 };
+  return r?.[player] ?? null;
+}
+
+/** Очки за первые count ответов раунда. */
+function iqScore(roundId, side, count = IQ_PER_ROUND) {
+  const { limit } = IQ_ROUND_BY_ID.get(roundId);
+  let right = 0, points = 0;
+  side.answers.slice(0, count).forEach((a, i) => {
+    const ok = a.pick === null ? null : a.pick === IQ_BANK[roundId][i].right;
+    if (ok) right += 1;
+    points += iqPoints(ok, a.ms, limit);
+  });
+  return { right, points };
+}
+
+/** Кто победил в раунде: игрок, 'draw' или null, пока не закончили оба. */
+function iqWinner(roundId, r) {
+  if (!PLAYERS.every((p) => r?.[p]?.doneAt)) return null;
+  const a = iqScore(roundId, r.pupu).points, b = iqScore(roundId, r.denko).points;
+  return a === b ? 'draw' : a > b ? 'pupu' : 'denko';
+}
+
+function iqPush(world, roundId, player, pick, ms, now) {
+  const r = world.tests.iq[roundId];
+  const side = r[player];
+  side.answers.push({ pick, ms });
+  side.cur = null;
+  if (side.answers.length < IQ_PER_ROUND) return;
+  side.doneAt = now;
+  const { title } = IQ_ROUND_BY_ID.get(roundId);
+  const win = iqWinner(roundId, r);
+  const ended = win === null ? '' : win === 'draw' ? ' — ничья!' : ` — раунд за ${named(win, 'ins')}!`;
+  addNews(world, now, `«Битва умов», ${title.toLowerCase()}: ${NAMES[player]} ${player === 'pupu' ? 'закончила' : 'закончил'} раунд${ended}`);
+}
+
+/** Вышло время на открытый вопрос (или приложение закрыли): он засчитывается как пропуск. true — что-то изменилось. */
+export function expireIq(world, now) {
+  let changed = false;
+  for (const { id, limit } of IQ_ROUNDS) {
+    for (const p of PLAYERS) {
+      const cur = world.tests.iq[id]?.[p]?.cur;
+      if (!cur || now - cur.at <= limit * 1000 + IQ_GRACE_MS) continue;
+      iqPush(world, id, p, null, limit * 1000, now);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+/** «Готов»: открыть следующий вопрос раунда и запустить время. Повторное нажатие время не сбрасывает. */
+export function iqStart(world, player, { round }, now) {
+  const side = iqSide(world, round, player, true);
+  if (side.doneAt) throw new GameError('round_done', 'Этот раунд уже пройден');
+  if (!side.cur) side.cur = { at: now };
+  return { round };
+}
+
+/** Ответ на открытый вопрос; pick = null — «не знаю». n — номер вопроса, чтобы повтор запроса не ответил на следующий. */
+export function iqAnswer(world, player, { round, n, pick }, now) {
+  const side = iqSide(world, round, player);
+  if (!side?.cur || n !== side.answers.length) throw new GameError('no_question', 'Время на этот вопрос уже вышло');
+  if (pick !== null && !(Number.isInteger(pick) && pick >= 0 && pick < 4)) throw new GameError('bad_input', 'Нет такого варианта');
+  const { limit } = IQ_ROUND_BY_ID.get(round);
+  iqPush(world, round, player, pick, Math.max(0, Math.min(limit * 1000, now - side.cur.at)), now);
+  return { round };
+}
+
+/** Разбор раунда с верными ответами — только когда закончили оба. */
+export function iqReview(world, player, { round }) {
+  const mine = iqSide(world, round, player);
+  const theirs = iqSide(world, round, other(player));
+  if (!mine?.doneAt || !theirs?.doneAt) throw new GameError('not_done', 'Разбор откроется, когда раунд закончите оба');
+  const { limit } = IQ_ROUND_BY_ID.get(round);
+  const shown = (a, q) => ({ pick: a.pick, points: iqPoints(a.pick === null ? null : a.pick === q.right, a.ms, limit) });
+  return { review: IQ_BANK[round].map((q, i) => ({ ...q, mine: shown(mine.answers[i], q), theirs: shown(theirs.answers[i], q) })) };
+}
+
+/**
+ * Раунды глазами игрока. До «Готов» видна только тема следующего вопроса, верных ответов тут нет никогда, свой счёт —
+ * на середине и в конце, счёт второго — когда закончили оба (раньше видно лишь, сколько вопросов он прошёл).
+ */
+function iqView(world, viewer) {
+  const out = {};
+  for (const { id } of IQ_ROUNDS) {
+    const r = world.tests.iq[id];
+    if (!r) continue;
+    const me = r[viewer], rival = r[other(viewer)];
+    const n = me?.answers.length ?? 0;
+    const winner = iqWinner(id, r);
+    const q = IQ_BANK[id][n];
+    out[id] = {
+      n,
+      half: n >= IQ_HALF ? iqScore(id, me, IQ_HALF) : null,
+      total: me?.doneAt ? iqScore(id, me) : null,
+      theirN: rival?.answers.length ?? 0,
+      theirTotal: winner ? iqScore(id, rival) : null,
+      winner,
+      cur: me?.cur ? { at: me.cur.at, text: q.text, art: q.art, options: q.options } : null,
+    };
+  }
+  return out;
+}
+
+/** Тема следующего вопроса в каждом раунде — для предпросмотра перед «Готов». */
+function iqHints(world, viewer) {
+  return Object.fromEntries(IQ_ROUNDS.map(({ id }) => [id, IQ_BANK[id][world.tests.iq[id]?.[viewer]?.answers.length ?? 0]?.hint ?? '']));
+}
+
+function reviveIq(data) {
+  const out = {};
+  for (const { id, limit } of IQ_ROUNDS) {
+    for (const p of PLAYERS) {
+      const side = data?.[id]?.[p];
+      if (!side || !Array.isArray(side.answers)) continue;
+      const answers = side.answers.slice(0, IQ_PER_ROUND).map((a) => ({
+        pick: Number.isInteger(a?.pick) && a.pick >= 0 && a.pick < 4 ? a.pick : null,
+        ms: Math.max(0, Math.min(limit * 1000, Number(a?.ms) || 0)),
+      }));
+      const full = answers.length === IQ_PER_ROUND;
+      (out[id] ??= {})[p] = { answers, cur: !full && Number.isFinite(side.cur?.at) ? { at: side.cur.at } : null, doneAt: full ? Number(side.doneAt) || 1 : 0 };
+    }
+  }
+  return out;
 }
 
 /** Тесты глазами игрока: ответы второго — только там, где ответил и он сам. */
@@ -471,6 +638,8 @@ function testsView(world, viewer) {
   return {
     compat: { mine: c.answers[viewer], myGuess: c.guesses[viewer], theirs, theirGuess, theirCount: Object.keys(c.answers[rival]).length, doneAt: c.doneAt },
     dilemmas,
+    iq: iqView(world, viewer),
+    iqHints: iqHints(world, viewer),
   };
 }
 
@@ -497,6 +666,7 @@ function reviveTests(t) {
       past: Array.isArray(st.past) ? st.past : [],
     };
   }
+  out.iq = reviveIq(t.iq);
   return out;
 }
 
@@ -536,6 +706,7 @@ export function viewFor(world, viewer, now) {
     sectors,
     usedBankIds: isPlayer ? [...usedBankIds(world)] : [],
     hiddenBankIds: isPlayer ? world.hiddenBank : [],
+    toldBankIds: isPlayer ? [...toldBankIds(world, viewer)] : [],
     news: isPlayer ? world.news.map(withSector) : [],
     tests: isPlayer ? testsView(world, viewer) : null,
   };
@@ -564,7 +735,7 @@ export function planetSummary(world) {
   for (const s of world.sectors) if (s.owner) owned[s.owner] += 1;
   const free = SECTOR_COUNT - owned.pupu - owned.denko;
   const n = (k) => `${k} ${plural(k, 'сектор', 'сектора', 'секторов')}`;
-  return [`💜 Пупу — ${n(owned.pupu)}`, `💚 Денко — ${n(owned.denko)}`, `⚪ Свободно — ${free} из ${SECTOR_COUNT}`].join('\n');
+  return [`💜 ${NAMES.pupu} — ${n(owned.pupu)}`, `💚 ${NAMES.denko} — ${n(owned.denko)}`, `⚪ Свободно — ${free} из ${SECTOR_COUNT}`].join('\n');
 }
 
 /** Загрузка с проверкой: старый или повреждённый файл не должен уронить сервер. */
@@ -577,9 +748,12 @@ export function reviveWorld(data) {
     if (!s || !Number.isInteger(s.id) || !w.sectors[s.id]) continue;
     const sector = (w.sectors[s.id] = { ...emptySector(s.id), ...s });
     // В мирах до списка промахов он собирается из попыток, сохранённых в секторе.
+    // В старых воспоминаниях нет номера вопроса банка — узнаём его по тексту.
+    for (const m of sector.memories) if (m && m.bankId === undefined) m.bankId = BANK.find((q) => q.text === m.question)?.id ?? null;
     if (!Array.isArray(s.missed)) sector.missed = Object.values(sector.attempts ?? {}).flatMap((a) => (Array.isArray(a?.wrong) ? a.wrong : []));
   }
   w.news = Array.isArray(data.news) ? data.news.slice(-MAX_NEWS) : [];
+  for (const n of w.news) if (typeof n?.text === 'string') n.text = renameOldNews(n.text);
   w.hiddenBank = Array.isArray(data.hiddenBank) ? data.hiddenBank.filter((id) => BANK_BY_ID.has(id)) : [];
   w.tests = reviveTests(data.tests);
   return w;

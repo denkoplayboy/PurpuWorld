@@ -5,7 +5,7 @@ import {
   NEUTRAL_LIMIT, LOCK_MS, BLOCK_MS, SECTOR_COUNT, GameError, reviveWorld, planetSummary, setLook, expireAwaiting,
   editAnswer, setBankHidden, matchVariant, answerParts,
 } from '../shared/game.mjs';
-import { BANK, THEMES, genderize } from '../shared/questions.mjs';
+import { ACTIVE_BANK, BANK, THEMES, genderize } from '../shared/questions.mjs';
 
 const T0 = 1_800_000_000_000;
 const code = (fn) => { try { fn(); } catch (e) { if (e instanceof GameError) return e.code; throw e; } return 'ok'; };
@@ -42,14 +42,14 @@ test('полный цикл: захват → угадывание → отве�
   assert.equal(w.sectors[0].memories.length, 1);
   assert.equal(w.sectors[0].memories[0].about, 'pupu');
 
-  // пока Денко не ответил, Пупу не может угадывать
+  // пока Денко не ответил, Аня не может угадывать
   assert.equal(code(() => guess(w, 'pupu', 0, 'x', t1 + LOCK_MS)), 'awaiting');
   answerPending(w, 'denko', 0, { answer: 'Шаурма' }, t1);
   assert.equal(w.sectors[0].q.bankId, BANK[0].id);
 
   const t2 = t1 + LOCK_MS;
   const r2 = guess(w, 'pupu', 0, 'шаурма', t2);
-  assert.equal(r2.need, 'new'); // Пупу уже отвечала на этот вопрос
+  assert.equal(r2.need, 'new'); // Аня уже отвечала на этот вопрос
   assert.equal(w.sectors[0].q, null);
   assert.equal(code(() => answerPending(w, 'pupu', 0, { question: { custom: 'Мой вопрос?', theme: 'dreams' }, answer: 'да' }, t2)), 'ok');
   assert.equal(w.sectors[0].q.custom, true);
@@ -215,7 +215,11 @@ test('в журнале у новостей про сектор есть его 
 });
 
 test('банк вопросов: уникальные id подряд, известные темы, метки рода раскрываются', () => {
-  assert.equal(BANK.length, 155);
+  assert.equal(BANK.length, 345);
+  // Новых вопросов хватает на всю планету с запасом, прежние остались в банке под своими номерами.
+  assert.ok(ACTIVE_BANK.length > 244);
+  assert.equal(BANK[0].text, 'Какое блюдо ты можешь есть хоть каждый день?');
+  assert.equal(BANK[154].text, 'За что ты благодар{на|ен} этому году?');
   BANK.forEach((q, i) => {
     assert.equal(q.id, `q${i + 1}`);
     assert.ok(Object.hasOwn(THEMES, q.theme), q.text);
@@ -226,12 +230,12 @@ test('банк вопросов: уникальные id подряд, изве�
 
 test('сводка для «Отправить в чат» — только счёт секторов', () => {
   const w = createWorld();
-  assert.equal(planetSummary(w), `💜 Пупу — 0 секторов\n💚 Денко — 0 секторов\n⚪ Свободно — ${SECTOR_COUNT} из ${SECTOR_COUNT}`);
+  assert.equal(planetSummary(w), `💜 Аня — 0 секторов\n💚 Денко — 0 секторов\n⚪ Свободно — ${SECTOR_COUNT} из ${SECTOR_COUNT}`);
   captureNeutral(w, 'pupu', 0, { question: { custom: 'Любимый город?' }, answer: 'Самарканд' }, T0);
   captureNeutral(w, 'denko', 1, { question: { custom: 'Любимый чай?' }, answer: 'пуэр' }, T0);
   captureNeutral(w, 'denko', 2, { question: { custom: 'Любимое море?' }, answer: 'Красное' }, T0);
   const text = planetSummary(w);
-  assert.match(text, /Пупу — 1 сектор\n/);
+  assert.match(text, /Аня — 1 сектор\n/);
   assert.match(text, /Денко — 2 сектора\n/);
   assert.match(text, /Свободно — 119 из 122/);
   for (const secret of ['Самарканд', 'пуэр', 'Красное', 'город']) assert.ok(!text.includes(secret));
@@ -282,4 +286,65 @@ test('после правки ответа старые промахи в вос
   const back = reviveWorld(old);
   assert.deepEqual(back.sectors[9].missed, ['четыре']);
   assert.deepEqual(back.tests.compat.answers, { pupu: {}, denko: {} });
+});
+
+test('имя склоняется, старые записи журнала переименовываются при загрузке', () => {
+  const w = createWorld();
+  for (const text of ['Пупу заняла сектор №40', 'Денко угадал факт о Пупу и отвоевал сектор №3', 'Денко прошёл тест «Мы». Очередь Пупу', '«Подарок мимо»: Денко согласился с выбором Пупу']) w.news.push({ at: T0, text });
+  const back = reviveWorld(JSON.parse(JSON.stringify(w)));
+  assert.deepEqual(back.news.map((n) => n.text), ['Аня заняла сектор №40', 'Денко угадал факт об Ане и отвоевал сектор №3', 'Денко прошёл тест «Мы». Очередь Ани', '«Подарок мимо»: Денко согласился с выбором Ани']);
+  captureNeutral(w, 'pupu', 5, { question: { custom: 'q?' }, answer: 'да' }, T0);
+  guess(w, 'denko', 5, 'да', T0 + LOCK_MS);
+  assert.match(w.news.at(-1).text, /угадал факт об Ане и отвоевал/);
+});
+
+test('догадка в другом падеже или числе засчитывается, точный вариант важнее', () => {
+  const { variants } = parseAnswer('горы / море');
+  assert.equal(matchVariant('В горах', variants), 'горы');
+  assert.equal(matchVariant('на море', variants), 'море');
+  assert.equal(matchVariant('город', variants), null);
+  assert.equal(matchVariant('коты', parseAnswer('кот / коты').variants), 'коты');
+});
+
+test('повтор неверной догадки не тратит попытку', () => {
+  const w = createWorld();
+  captureNeutral(w, 'pupu', 0, { question: { bankId: 'q1' }, answer: 'плов' }, T0);
+  const t = T0 + LOCK_MS;
+  assert.equal(guess(w, 'denko', 0, 'пицца', t).attemptsLeft, 2);
+  assert.equal(code(() => guess(w, 'denko', 0, ' Пиццу! ', t + 1)), 'already_tried');
+  assert.equal(viewFor(w, 'denko', t + 1).sectors[0].myAttempts.left, 2);
+  assert.deepEqual(w.sectors[0].missed.length, 1);
+});
+
+test('опустевший сектор можно занять сверх своей половины', () => {
+  const w = createWorld();
+  captureNeutral(w, 'pupu', 0, { question: { bankId: 'q1' }, answer: 'плов' }, T0);
+  guess(w, 'denko', 0, 'плов', T0 + LOCK_MS);
+  const t = T0 + 2 * LOCK_MS + 1;
+  expireAwaiting(w, t);
+  assert.equal(w.sectors[0].owner, null);
+  for (const p of ['pupu', 'denko']) w.players[p].neutralCaptures = NEUTRAL_LIMIT;
+  assert.equal(code(() => captureNeutral(w, 'pupu', 1, { question: { bankId: 'q2' }, answer: 'x' }, t)), 'neutral_limit');
+  captureNeutral(w, 'pupu', 0, { question: { bankId: 'q2' }, answer: 'чай' }, t);
+  assert.equal(w.sectors[0].owner, 'pupu');
+  assert.equal(w.players.pupu.neutralCaptures, NEUTRAL_LIMIT, 'в половину не считается');
+});
+
+test('вопрос, ответ на который уже в альбоме, тому же игроку не выпадает', () => {
+  const w = createWorld();
+  captureNeutral(w, 'pupu', 0, { question: { bankId: 'q1' }, answer: 'плов' }, T0);
+  const r = guess(w, 'denko', 0, 'плов', T0 + LOCK_MS);
+  assert.equal(r.need, 'same', 'второй о себе на него ещё не отвечал');
+  expireAwaiting(w, T0 + 3 * LOCK_MS);
+  // мир из старого файла: у воспоминаний нет номера вопроса
+  const raw = JSON.parse(JSON.stringify(w));
+  for (const m of raw.sectors[0].memories) delete m.bankId;
+  for (const world of [w, reviveWorld(raw)]) {
+    const t = T0 + 3 * LOCK_MS;
+    assert.deepEqual(viewFor(world, 'pupu', t).toldBankIds, ['q1']);
+    assert.deepEqual(viewFor(world, 'denko', t).toldBankIds, []);
+    assert.deepEqual(viewFor(world, null, t).toldBankIds, []);
+    assert.equal(code(() => captureNeutral(world, 'pupu', 5, { question: { bankId: 'q1' }, answer: 'плов' }, t)), 'question_told');
+    captureNeutral(world, 'denko', 5, { question: { bankId: 'q1' }, answer: 'хумус' }, t);
+  }
 });
