@@ -45,6 +45,46 @@ export interface DilemmaView {
   past: { picks: Partial<Record<Player, DilemmaPick>>; result: DilemmaView['result']; at: number }[];
 }
 
+export interface WhoRecord {
+  n: number;
+  id: string;
+  pupu: Player;
+  denko: Player;
+  at: number;
+}
+
+export interface WhoStatsRow {
+  id: string;
+  n: number; // сколько раз вопрос звучал
+  differ: number; // сколько раз разошлись
+  mutual: number; // сколько раз показали друг на друга
+  last: { pupu: Player; denko: Player } | null;
+}
+
+export interface WhoStats {
+  answered: number;
+  same: number;
+  mutual: number;
+  self: number;
+  differ: number;
+  rate: number | null;
+  named: Record<Player, number>;
+  cats: Record<string, { n: number; same: number }>;
+  disputed: WhoStatsRow[];
+  mutualIds: WhoStatsRow[];
+}
+
+export interface WhoView {
+  game: number;
+  total: number;
+  asked: number;
+  cur: { id: string; mine: Player | null; theirs: boolean } | null;
+  last: (WhoRecord & { game: number }) | null;
+  seen: number;
+  log: WhoRecord[];
+  all: WhoStats;
+}
+
 export interface TestsView {
   compat: {
     mine: Record<string, TestValue>;
@@ -55,6 +95,7 @@ export interface TestsView {
     doneAt: Record<Player, number>;
   };
   dilemmas: Record<string, DilemmaView>;
+  who: WhoView;
 }
 
 export interface SectorView {
@@ -90,6 +131,8 @@ export interface ActResult {
   blockedUntil?: number;
   need?: 'same' | 'new';
   memory?: Memory;
+  tag?: string; // метка вида мира из ответа: следующий опрос получит 304, если ничего не поменялось
+  rev?: number; // номер хода в мире (тот же, что в живом канале)
 }
 
 export class ApiError extends Error {
@@ -108,7 +151,8 @@ export function setDevAs(v: string): void {
   localStorage.setItem('devAs', v);
 }
 
-function headers(): Record<string, string> {
+/** Кто я для сервера: подписанная initData в Telegram, игрок из настроек — вне его. */
+export function headers(): Record<string, string> {
   return { 'content-type': 'application/json', 'x-init-data': tg?.initData ?? '', 'x-dev-as': devAs() };
 }
 
@@ -131,7 +175,10 @@ export async function fetchWorld(): Promise<WorldView | null> {
   return data;
 }
 
-export type Action = 'capture' | 'guess' | 'answer' | 'edit' | 'look' | 'bank' | 'compat' | 'dilemma' | 'propose' | 'respond' | 'yield' | 'redo';
+export type Action =
+  | 'capture' | 'guess' | 'answer' | 'edit' | 'look' | 'bank'
+  | 'compat' | 'dilemma' | 'propose' | 'respond' | 'yield' | 'redo'
+  | 'who' | 'who-next' | 'who-new';
 
 export async function act(action: Action, body: object): Promise<ActResult> {
   let res: Response;
@@ -142,5 +189,6 @@ export async function act(action: Action, body: object): Promise<ActResult> {
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new ApiError(data.error ?? 'http', data.message ?? 'Что-то пошло не так');
+  if (data.tag && tagFor === devAs()) worldTag = data.tag;
   return data;
 }

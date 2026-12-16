@@ -1,7 +1,7 @@
 // Правила игры «захват секторов». Чистые функции над объектом мира: без сети, файлов и часов
 // (текущее время передаётся параметром now), поэтому всё легко проверить тестами.
 import { BANK, BANK_BY_ID, THEMES } from './questions.mjs';
-import { COMPAT, COMPAT_BY_ID, DILEMMA_BY_ID, cleanValue, MAX_WHY, MAX_PROPOSAL, MAX_OWN } from './tests.mjs';
+import { COMPAT, COMPAT_BY_ID, DILEMMA_BY_ID, cleanValue, MAX_WHY, MAX_PROPOSAL, MAX_OWN, WHO_GAME, WHO_BY_ID, WHO_PICKS, whoStats } from './tests.mjs';
 
 export const PLAYERS = /** @type {const} */ (['pupu', 'denko']);
 export const NAMES = { pupu: 'Пупу', denko: 'Денко' };
@@ -54,7 +54,15 @@ function emptyTests() {
     compat: { answers: { pupu: {}, denko: {} }, guesses: { pupu: {}, denko: {} }, doneAt: { pupu: 0, denko: 0 } },
     // { [id]: { picks: { pupu?: { option, own, why, at } }, status: 'pick'|'talk'|'done', proposals: [], result, past: [] } }
     dilemmas: {},
+    who: emptyWho(),
   };
+}
+
+// «Кто из нас?»: game — номер игры; asked — выданные в этой игре вопросы (без повторов); cur — текущий вопрос
+// и тайные выборы; history — сыгранные вопросы с выборами обоих (n — порядковый номер, seq — последний);
+// seen[игрок] — номер последнего результата, который человек уже посмотрел и нажал «Дальше».
+function emptyWho() {
+  return { game: 1, asked: [], cur: null, history: [], seen: { pupu: 0, denko: 0 }, seq: 0 };
 }
 
 function emptySector(id) {
@@ -451,6 +459,119 @@ export function dilemmaRedo(world, player, { id }, now) {
   return { dilemma: id };
 }
 
+// ───────── «Кто из нас?» ─────────
+
+const MAX_WHO_HISTORY = 3000;
+
+/**
+ * Следующий вопрос игры. Без повторов внутри игры; тема — не та, что у прошлого вопроса, и из тех, где вопросов
+ * осталось больше всего (так чередования хватает до самого конца игры); настроение по возможности тоже другое;
+ * из подходящих — те, что за все игры звучали реже всего, а среди них — случайный.
+ */
+export function dealWho(w, rnd = Math.random) {
+  const asked = new Set(w.asked);
+  const left = WHO_GAME.filter((q) => !asked.has(q.id));
+  if (!left.length) return null;
+  const last = WHO_BY_ID.get(w.asked.at(-1));
+  const inCat = new Map();
+  for (const q of left) inCat.set(q.cat, (inCat.get(q.cat) ?? 0) + 1);
+  let cats = [...inCat.keys()].filter((c) => c !== last?.cat);
+  if (!cats.length) cats = [...inCat.keys()];
+  const most = Math.max(...cats.map((c) => inCat.get(c)));
+  const slack = left.length > 24 ? 1 : 0; // ближе к концу — строго, чтобы не осталась одна тема
+  cats = cats.filter((c) => inCat.get(c) >= most - slack);
+  const cat = cats[Math.floor(rnd() * cats.length)];
+  let pool = left.filter((q) => q.cat === cat);
+  const otherTone = pool.filter((q) => q.tone !== last?.tone);
+  if (otherTone.length) pool = otherTone;
+  const times = new Map();
+  for (const r of w.history) times.set(r.id, (times.get(r.id) ?? 0) + 1);
+  const fewest = Math.min(...pool.map((q) => times.get(q.id) ?? 0));
+  pool = pool.filter((q) => (times.get(q.id) ?? 0) === fewest);
+  return pool[Math.floor(rnd() * pool.length)];
+}
+
+function dealInto(w, now, rnd) {
+  const q = dealWho(w, rnd);
+  if (!q) return;
+  w.asked.push(q.id);
+  w.cur = { id: q.id, picks: {}, at: now };
+}
+
+/** Тайный выбор: 'pupu' или 'denko'. Пока второй не выбрал, свой можно поменять. Выбрали оба — вопрос сыгран. */
+export function whoAnswer(world, player, { id, pick }, now) {
+  const w = world.tests.who;
+  if (!w.cur || w.cur.id !== id) throw new GameError('who_moved', 'Этот вопрос уже позади — вот следующий');
+  if (!WHO_PICKS.includes(pick)) throw new GameError('bad_input', 'Выбери Пупу или Денко');
+  w.cur.picks[player] = pick;
+  if (!Object.hasOwn(w.cur.picks, other(player))) return { who: id };
+  w.seq += 1;
+  w.history.push({ n: w.seq, id, game: w.game, pupu: w.cur.picks.pupu, denko: w.cur.picks.denko, at: now });
+  if (w.history.length > MAX_WHO_HISTORY) w.history.splice(0, w.history.length - MAX_WHO_HISTORY);
+  w.cur = null;
+  return { who: id };
+}
+
+/**
+ * «Дальше»: человек посмотрел результат. Если нового вопроса ещё нет — выдать его (второй, нажав «Дальше» позже,
+ * попадёт на тот же вопрос, а не пропустит его). Когда вопросы игры кончились, вопроса нет — пора начать новую.
+ */
+export function whoNext(world, player, now, rnd = Math.random) {
+  const w = world.tests.who;
+  w.seen[player] = w.seq;
+  if (!w.cur) dealInto(w, now, rnd);
+  return { who: w.cur?.id ?? null };
+}
+
+/** Новая игра: вопросы снова все доступны (сначала — те, что звучали реже). Прошлые итоги остаются в истории. */
+export function whoNewGame(world, player, now, rnd = Math.random) {
+  const w = world.tests.who;
+  w.game += 1;
+  w.asked = [];
+  w.cur = null;
+  w.seen[player] = w.seq;
+  dealInto(w, now, rnd);
+  addNews(world, now, `${NAMES[player]} ${player === 'pupu' ? 'начала' : 'начал'} новую игру «Кто из нас?»`);
+  return { who: w.cur?.id ?? null };
+}
+
+/** «Кто из нас?» глазами игрока: свой выбор — да, выбор второго — только когда выбрали оба. */
+function whoView(w, viewer) {
+  const rival = other(viewer);
+  const log = w.history.filter((r) => r.game === w.game).map(({ n, id, pupu, denko, at }) => ({ n, id, pupu, denko, at }));
+  return {
+    game: w.game,
+    total: WHO_GAME.length,
+    asked: w.asked.length,
+    cur: w.cur ? { id: w.cur.id, mine: w.cur.picks[viewer] ?? null, theirs: Object.hasOwn(w.cur.picks, rival) } : null,
+    last: w.history.at(-1) ?? null,
+    seen: w.seen[viewer],
+    log,
+    all: whoStats(w.history),
+  };
+}
+
+function reviveWho(x) {
+  const w = emptyWho();
+  if (!x || typeof x !== 'object') return w;
+  const pick = (v) => WHO_PICKS.includes(v);
+  w.game = Number.isSafeInteger(x.game) && x.game > 0 ? x.game : 1;
+  w.history = (Array.isArray(x.history) ? x.history : [])
+    .filter((r) => r && WHO_BY_ID.has(r.id) && pick(r.pupu) && pick(r.denko) && Number.isSafeInteger(r.n))
+    .slice(-MAX_WHO_HISTORY)
+    .map((r) => ({ n: r.n, id: r.id, game: Number.isSafeInteger(r.game) ? r.game : w.game, pupu: r.pupu, denko: r.denko, at: Number(r.at) || 0 }));
+  w.seq = Math.max(Number.isSafeInteger(x.seq) ? x.seq : 0, ...w.history.map((r) => r.n));
+  w.asked = [...new Set((Array.isArray(x.asked) ? x.asked : []).filter((id) => WHO_BY_ID.has(id)))];
+  if (x.cur && WHO_BY_ID.has(x.cur.id)) {
+    const picks = {};
+    for (const p of PLAYERS) if (pick(x.cur.picks?.[p])) picks[p] = x.cur.picks[p];
+    w.cur = { id: x.cur.id, picks, at: Number(x.cur.at) || 0 };
+    if (!w.asked.includes(w.cur.id)) w.asked.push(w.cur.id);
+  }
+  for (const p of PLAYERS) w.seen[p] = Math.min(w.seq, Math.max(0, Number(x.seen?.[p]) || 0));
+  return w;
+}
+
 /** Тесты глазами игрока: ответы второго — только там, где ответил и он сам. */
 function testsView(world, viewer) {
   const c = world.tests.compat;
@@ -471,6 +592,7 @@ function testsView(world, viewer) {
   return {
     compat: { mine: c.answers[viewer], myGuess: c.guesses[viewer], theirs, theirGuess, theirCount: Object.keys(c.answers[rival]).length, doneAt: c.doneAt },
     dilemmas,
+    who: whoView(world.tests.who, viewer),
   };
 }
 
@@ -497,6 +619,7 @@ function reviveTests(t) {
       past: Array.isArray(st.past) ? st.past : [],
     };
   }
+  out.who = reviveWho(t.who);
   return out;
 }
 

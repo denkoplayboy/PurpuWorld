@@ -1,11 +1,11 @@
-// Экран «Тесты» (кнопка в переключателе вверху): «Мы» — насколько вы похожи, и «Дилеммы» — поиск компромисса.
-// Вопросы и подсчёт — shared/tests.mjs, правила и что кому видно — shared/game.mjs.
+// Экран «Тесты» (кнопка в переключателе вверху): «Мы» — насколько вы похожи, «Дилеммы» — поиск компромисса
+// и игра «Кто из нас?». Вопросы и подсчёт — shared/tests.mjs, правила и что кому видно — shared/game.mjs.
 import {
   COMPAT, COMPAT_BY_ID, DIMENSIONS, DILEMMAS, DILEMMA_BY_ID, compatResults, personal, valueLabel, verdict, pickLabel, similarity,
-  MAX_WHY, MAX_PROPOSAL, MAX_OWN, SCALE_MAX,
+  MAX_WHY, MAX_PROPOSAL, MAX_OWN, SCALE_MAX, WHO_BY_ID, WHO_CATS, whoOutcome, whoStats,
 } from '../shared/tests.mjs';
-import type { Action, DilemmaPick, DilemmaView, Player, TestValue, TestsView, WorldView } from './api';
-import { pressable } from './fx';
+import type { Action, DilemmaPick, DilemmaView, Player, TestValue, TestsView, WhoRecord, WhoStats, WhoStatsRow, WhoView, WorldView } from './api';
+import { pressable, whoReveal } from './fx';
 
 interface CompatQ {
   id: string;
@@ -31,6 +31,15 @@ const QS = COMPAT as unknown as CompatQ[];
 const QBY = COMPAT_BY_ID as unknown as Map<string, CompatQ>;
 const DS = DILEMMAS as unknown as Dilemma[];
 const DBY = DILEMMA_BY_ID as unknown as Map<string, Dilemma>;
+interface WhoQ {
+  id: string;
+  cat: keyof typeof WHO_CATS;
+  tone: string;
+  text: string;
+}
+const WBY = WHO_BY_ID as unknown as Map<string, WhoQ>;
+const stats = whoStats as unknown as (records: WhoRecord[]) => WhoStats;
+const outcome = whoOutcome as unknown as (r: { pupu: Player; denko: Player }) => 'same' | 'mutual' | 'self';
 const NAME: Record<Player, string> = { pupu: 'Пупу', denko: 'Денко' };
 // Результаты показываем, когда общих ответов хватает, чтобы проценты что-то значили.
 const MIN_FOR_RESULTS = 10;
@@ -41,6 +50,8 @@ export interface TestsHost {
   act(action: Action, body: object): Promise<boolean>;
   toast(text: string): void;
   haptic(k: 'success' | 'error' | 'light'): void;
+  /** Сменился экран — пересчитать число на кнопке «Тесты». */
+  changed(): void;
 }
 
 type Screen =
@@ -48,7 +59,9 @@ type Screen =
   | { kind: 'q'; id: string }
   | { kind: 'results' }
   | { kind: 'dilemmas' }
-  | { kind: 'd'; id: string };
+  | { kind: 'd'; id: string }
+  | { kind: 'who' }
+  | { kind: 'who-stats'; scope: 'game' | 'all' };
 
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const pct = (x: number | null) => (x === null ? '—' : `${Math.round(x * 100)}%`);
@@ -65,6 +78,9 @@ export function setupTests(host: TestsHost) {
   const texts: Record<string, string> = {};
   let busy = false;
   let stale = false;
+  // «Кто из нас?»: результат, который уже показали с анимацией (повторная отрисовка её не повторяет).
+  let revealed = 0;
+  let revealFx: { kind: 'same' | 'mutual' | 'self'; a: string; b: string } | null = null;
 
   const view = (): { me: Player; t: TestsView } | null => {
     const w = host.world();
@@ -108,11 +124,13 @@ export function setupTests(host: TestsHost) {
           <div><h3>Дилеммы</h3><p class="muted small">Сложный выбор и неудобные ситуации. Каждый выбирает тайно. Совпали — договорились, нет — ищете компромисс, пока не найдёте.</p></div></div>
         <div class="bars">${bar('Договорились', agreed / DS.length, `${agreed} из ${DS.length}`)}</div>
         <div class="row"><button type="button" class="cta cta--inline" data-screen="dilemmas">Открыть${waiting ? ` · ждут тебя: ${waiting}` : ''}</button></div>
-      </div>`;
+      </div>
+      ${whoCardHtml(me, t.who)}`;
   }
 
-  function bar(label: string, x: number, note: string): string {
-    return `<div class="bar"><span>${esc(label)}</span><i style="--x:${Math.max(0, Math.min(1, x)).toFixed(3)}"></i><small>${esc(note)}</small></div>`;
+  function bar(label: string, x: number, note: string, color = ''): string {
+    const fill = color ? `;background:linear-gradient(90deg,${color},${color}) 0 0/calc(var(--x)*100%) 100% no-repeat,rgba(255,255,255,.12)` : '';
+    return `<div class="bar"><span>${esc(label)}</span><i style="--x:${Math.max(0, Math.min(1, x)).toFixed(3)}${fill}"></i><small>${esc(note)}</small></div>`;
   }
 
   /** Поле ответа нужного типа. who — «кто из нас»; prefix отличает свой ответ от догадки о втором. */
@@ -400,6 +418,172 @@ export function setupTests(host: TestsHost) {
     return folded ? `<details class="all-answers"><summary>Как договаривались (${s.proposals.length})</summary>${list}</details>` : list;
   }
 
+
+  // ───────── «Кто из нас?» ─────────
+  const colorOf = (p: Player) => host.world()?.players[p].color ?? (p === 'pupu' ? '#a855f7' : '#39ff88');
+  /** Ждёт ли игра меня: второй выбрал, а я нет, или открылся результат, который я ещё не видел. */
+  const whoAttention = (w: WhoView) => Boolean((w.cur && w.cur.theirs && !w.cur.mine) || (w.last && w.last.n > w.seen));
+
+  function whoCardHtml(me: Player, w: WhoView): string {
+    const s = stats(w.log);
+    const started = w.asked > 0 || w.log.length > 0;
+    const hot = whoAttention(w);
+    return `<div class="test-card">
+        <div class="test-card__head"><span class="test-card__icon" aria-hidden="true">👉</span>
+          <div><h3>Кто из нас?</h3><p class="muted small">Вопрос — и два имени. Каждый тайно выбирает, о ком он. Совпали — дайте пять, разошлись — есть о чём поспорить. ${w.total} вопросов, в одной игре без повторов.</p></div></div>
+        <div class="bars">${bar(`Игра №${w.game}`, w.asked / w.total, `${w.log.length} из ${w.total}`)}</div>
+        ${s.answered ? `<p class="test-card__score"><b>${pct(s.rate)}</b> совпадений <span class="muted small">· ${s.same} из ${s.answered} в этой игре</span></p>` : ''}
+        <div class="row"><button type="button" class="cta cta--inline" data-screen="who">${started ? 'Продолжить' : 'Играть'}${hot ? ' · твой ход' : ''}</button>
+          ${w.log.length || w.all.answered ? `<button type="button" class="ghost" data-screen="who-stats">Статистика</button>` : ''}</div>
+      </div>`;
+  }
+
+  function whoMeta(w: WhoView, id: string, n: number, game = w.game): string {
+    const cat = WHO_CATS[WBY.get(id)!.cat];
+    return `<div class="who-meta"><span class="muted small">Игра №${game}${n ? ` · вопрос ${n} из ${w.total}` : ''}</span><span class="who-cat">${cat.emoji} ${esc(cat.label)}</span></div>
+      <div class="progress"><i style="--x:${(n / w.total).toFixed(3)}"></i></div>`;
+  }
+
+  function whoHtml(me: Player, t: TestsView): string {
+    const w = t.who;
+    const head = `<button type="button" class="ghost back" data-screen="home">← Тесты</button>`;
+    const unseen = w.last && w.last.n > w.seen ? w.last : null;
+    if (unseen) return head + whoRevealHtml(me, w, unseen);
+    if (w.cur) return head + whoAskHtml(me, w);
+    if (w.asked >= w.total) {
+      return `${head}<div class="who-empty"><p class="who-q">Вы прошли все ${w.total} вопросов игры №${w.game}! 🎉</p>
+        <p class="muted small">Посмотрите итоги — а потом можно начать новую игру: вопросы пойдут заново.</p>
+        <div class="row"><button type="button" class="cta cta--inline" data-screen="who-stats">Итоги</button><button type="button" class="ghost" data-act="who-new">Новая игра</button></div></div>`;
+    }
+    return `${head}<div class="who-empty"><p class="who-q">Кто из нас?</p>
+      <p class="muted">Вам выпадает вопрос — каждый тайно выбирает Пупу или Денко. Ответ второго откроется, когда ответите оба. Темы чередуются, вопросы в игре не повторяются.</p>
+      <button type="button" class="cta" data-act="who-next" ${busy ? 'disabled' : ''}>Начать</button></div>`;
+  }
+
+  function whoAskHtml(me: Player, w: WhoView): string {
+    const cur = w.cur!;
+    const rival = other(me);
+    const q = WBY.get(cur.id)!;
+    const status = cur.mine
+      ? `<span class="who-wait">Ждём ${NAME[rival]}<i></i><i></i><i></i></span><br><span class="muted small">Пока ${rival === 'pupu' ? 'она' : 'он'} не ответит, можно передумать.</span>`
+      : cur.theirs
+        ? `${NAME[rival]} уже ${fem('выбрал', rival)} — твоя очередь. Ответ откроется, когда выберешь ты.`
+        : `${NAME[rival]} не увидит твой ответ, пока не выберет сам${rival === 'pupu' ? 'а' : ''}.`;
+    const pickBtn = (p: Player) =>
+      `<button type="button" class="who-pick ${cur.mine === p ? 'is-on' : ''}" data-pick="${p}" aria-pressed="${cur.mine === p}" style="--c:${colorOf(p)}" ${busy ? 'disabled' : ''}>
+        <b>${NAME[p]}</b><small>${p === me ? 'это я' : ''}</small></button>`;
+    return `${whoMeta(w, cur.id, w.asked)}
+      <p class="who-q">${esc(q.text)}</p>
+      <div class="who-picks">${pickBtn('pupu')}${pickBtn('denko')}</div>
+      <p class="who-status small">${status}</p>
+      <div class="row row--end"><button type="button" class="ghost ghost--sm" data-screen="who-stats">Завершить и посмотреть итоги</button></div>`;
+  }
+
+  function whoRevealHtml(me: Player, w: WhoView, r: WhoRecord): string {
+    const rival = other(me);
+    const q = WBY.get(r.id)!;
+    const kind = outcome(r);
+    const mine = r[me];
+    const theirs = r[rival];
+    const fresh = revealed !== r.n;
+    if (fresh) {
+      revealed = r.n;
+      revealFx = { kind, a: colorOf(mine), b: colorOf(theirs) };
+    }
+    const who = (p: Player) => (p === me ? 'ты' : NAME[p]);
+    const title = kind === 'same' ? 'Совпало! ✨' : kind === 'mutual' ? 'Показали друг на друга 🫶' : 'Каждый — на себя 🙋';
+    const sub =
+      kind === 'same'
+        ? `Вы оба считаете, что это ${who(mine)}.`
+        : kind === 'mutual'
+          ? 'Каждый думает, что это про второго. Интересно, кто из вас прав?'
+          : 'Каждый уверен, что это про себя. Спорный вопрос — обсудите!';
+    // результат мог остаться из прошлой игры, если второй уже начал новую
+    const game = w.last?.n === r.n ? w.last.game : w.game;
+    const n = w.log.findIndex((x) => x.n === r.n) + 1 || (game === w.game ? w.asked : 0);
+    const card = (side: 'l' | 'r', label: string, p: Player) =>
+      `<div class="who-card who-card--${side}" style="--c:${colorOf(p)}"><span class="muted small">${label}</span><b>${NAME[p]}</b></div>`;
+    return `${whoMeta(w, r.id, n, game)}
+      <p class="who-q">${esc(q.text)}</p>
+      <div class="who-reveal who-reveal--${kind} ${fresh ? 'is-fresh' : ''}">${card('l', 'Ты', mine)}${card('r', NAME[rival], theirs)}</div>
+      <p class="who-verdict">${title}</p>
+      <p class="muted small center">${esc(sub)}</p>
+      <div class="row row--center"><button type="button" class="cta cta--inline" data-act="who-next" ${busy ? 'disabled' : ''}>Дальше →</button>
+        <button type="button" class="ghost" data-screen="who-stats">Итоги</button></div>`;
+  }
+
+  function whoStatsHtml(me: Player, t: TestsView, scope: 'game' | 'all'): string {
+    const w = t.who;
+    const rival = other(me);
+    const s = scope === 'all' ? w.all : stats(w.log);
+    const seg = `<div class="seg seg--inline" role="tablist">
+        <button type="button" role="tab" data-scope="game" aria-selected="${scope === 'game'}">Игра №${w.game}</button>
+        <button type="button" role="tab" data-scope="all" aria-selected="${scope === 'all'}">За всё время</button></div>`;
+    const actions = `<div class="row row--center"><button type="button" class="cta cta--inline" data-screen="who">${w.cur || w.asked < w.total ? 'Продолжить игру' : 'К игре'}</button>
+      <button type="button" class="ghost" data-act="who-new">Новая игра</button></div>`;
+    const head = `<button type="button" class="ghost back" data-screen="home">← Тесты</button><h3 class="panel__sub">Итоги «Кто из нас?»</h3>${seg}`;
+    if (!s.answered) return `${head}<p class="muted">${scope === 'game' ? 'В этой игре пока нет вопросов, на которые ответили оба.' : 'Пока нет сыгранных вопросов.'}</p>${actions}`;
+    const row = (x: WhoStatsRow) => {
+      const q = WBY.get(x.id);
+      if (!q || !x.last) return '';
+      const times = scope === 'all' && x.n > 1 ? `<small class="muted">разошлись ${x.differ} из ${x.n} раз</small>` : '';
+      return `<li><p class="small">${WHO_CATS[q.cat].emoji} ${esc(q.text)}</p>
+        <div class="pair pair--sm"><div><span class="muted small">Ты</span><b>${NAME[x.last[me]]}</b></div>
+        <div><span class="muted small">${NAME[rival]}</span><b>${NAME[x.last[rival]]}</b></div></div>${times}</li>`;
+    };
+    const total = s.answered * 2;
+    const cats = Object.entries(s.cats).sort((a, b) => b[1].same / b[1].n - a[1].same / a[1].n);
+    return `${head}
+      <div class="result-hero"><b>${pct(s.rate)}</b><span>совпадений</span></div>
+      <div class="who-nums">
+        <div><b>${s.answered}</b><span>отвечено</span></div>
+        <div><b>${s.same}</b><span>совпало</span></div>
+        <div><b>${s.differ}</b><span>разошлись</span></div>
+        <div><b>${s.mutual}</b><span>друг на друга</span></div></div>
+      <h3 class="panel__sub">Кого называли чаще</h3>
+      <div class="bars">${(['pupu', 'denko'] as Player[]).map((p) => bar(NAME[p], s.named[p] / total, `${s.named[p]} из ${total}`, colorOf(p))).join('')}</div>
+      <h3 class="panel__sub">По темам</h3>
+      <div class="bars">${cats.map(([c, v]) => bar(`${WHO_CATS[c as keyof typeof WHO_CATS].emoji} ${WHO_CATS[c as keyof typeof WHO_CATS].label}`, v.same / v.n, `${v.same} из ${v.n}`)).join('')}</div>
+      ${s.disputed.length ? `<h3 class="panel__sub">Самые спорные</h3><ul class="qa-list">${s.disputed.map(row).join('')}</ul>` : `<p class="muted small">Ни одного спорного вопроса — вы думаете одинаково!</p>`}
+      ${s.mutualIds.length ? `<h3 class="panel__sub">Показали друг на друга 🫶</h3><ul class="qa-list">${s.mutualIds.map(row).join('')}</ul>` : ''}
+      ${actions}`;
+  }
+
+  async function whoAct(a: string, pickFor?: Player): Promise<void> {
+    const v = view();
+    if (!v) return;
+    if (pickFor) {
+      const cur = v.t.who.cur;
+      if (!cur || cur.mine === pickFor) return;
+      if (await run('who', { id: cur.id, pick: pickFor })) host.haptic('light');
+      return render();
+    }
+    if (a === 'who-next') {
+      await run('who-next', {});
+      return go({ kind: 'who' });
+    }
+    if (a === 'who-new') {
+      const w = v.t.who;
+      if ((w.log.length || w.cur) && !(await confirmAsk('Начать новую игру? Вопросы пойдут заново, а итоги этой игры останутся в статистике «За всё время».'))) return;
+      if (await run('who-new', {})) host.toast('Новая игра! Первый вопрос уже ждёт вас обоих.');
+      return go({ kind: 'who' });
+    }
+  }
+
+  /** После отрисовки результата — хлопок, «чмок» или «бац» над карточками (один раз на результат). */
+  function playReveal(): void {
+    const f = revealFx;
+    revealFx = null;
+    const el = body.querySelector<HTMLElement>('.who-reveal.is-fresh');
+    if (!f || !el) return;
+    if (f.kind === 'same') host.haptic('success');
+    setTimeout(() => {
+      const r = el.getBoundingClientRect();
+      if (!r.width) return;
+      whoReveal(r.left + r.width / 2, r.top + r.height / 2, f.kind, f.a, f.b);
+    }, f.kind === 'same' ? 380 : 260);
+  }
+
   // ───────── отрисовка и события ─────────
   function render(): void {
     if (panel.hidden) return;
@@ -414,10 +598,13 @@ export function setupTests(host: TestsHost) {
     else if (screen.kind === 'q') html = questionHtml(me, t, screen.id);
     else if (screen.kind === 'results') html = resultsHtml(me, t);
     else if (screen.kind === 'dilemmas') html = dilemmasHtml(me, t);
+    else if (screen.kind === 'who') html = whoHtml(me, t);
+    else if (screen.kind === 'who-stats') html = whoStatsHtml(me, t, screen.scope);
     else html = dilemmaHtml(me, t, screen.id);
     body.innerHTML = html;
     body.querySelectorAll<HTMLElement>('button').forEach(pressable);
     stale = false;
+    playReveal();
   }
 
   /** Новый вид мира: не трогаем экран, пока человек печатает, — дорисуем, когда уйдёт из поля. */
@@ -434,12 +621,13 @@ export function setupTests(host: TestsHost) {
     screen = s;
     render();
     panel.scrollTop = 0;
+    host.changed();
   }
 
   async function run(action: Action, payload: object): Promise<boolean> {
     if (busy) return false;
     busy = true;
-    body.querySelectorAll<HTMLButtonElement>('[data-act],[data-save]').forEach((b) => (b.disabled = true));
+    body.querySelectorAll<HTMLButtonElement>('[data-act],[data-save],[data-pick]').forEach((b) => (b.disabled = true));
     try {
       return await host.act(action, payload);
     } finally {
@@ -536,7 +724,10 @@ export function setupTests(host: TestsHost) {
     const el = (e.target as HTMLElement).closest<HTMLElement>('button');
     if (!el || busy) return;
     const d = el.dataset;
-    if (d.screen) return go({ kind: d.screen as 'home' | 'results' | 'dilemmas' });
+    if (d.screen) return go(d.screen === 'who-stats' ? { kind: 'who-stats', scope: 'game' } : { kind: d.screen as 'home' | 'results' | 'dilemmas' | 'who' });
+    if (d.scope && screen.kind === 'who-stats') return go({ kind: 'who-stats', scope: d.scope as 'game' | 'all' });
+    if (d.pick) return void whoAct('pick', d.pick as Player);
+    if (d.act === 'who-next' || d.act === 'who-new') return void whoAct(d.act);
     if (d.go) return go({ kind: 'q', id: d.go });
     if (d.d) {
       pick = null;
@@ -590,6 +781,7 @@ export function setupTests(host: TestsHost) {
     open(): void {
       panel.hidden = false;
       render();
+      host.changed();
     },
     /** Снова на главный экран тестов (повторное нажатие «Тесты»). */
     home(): void {
@@ -597,13 +789,16 @@ export function setupTests(host: TestsHost) {
     },
     close(): void {
       panel.hidden = true;
+      host.changed();
     },
     refresh,
-    /** Сколько дилемм ждут моего хода — число на кнопке «Тесты». */
+    /** Сколько дилемм ждут моего хода (и ждёт ли «Кто из нас?») — число на кнопке «Тесты». */
     badge(): number {
       const v = view();
       if (!v) return 0;
-      return DS.filter((d) => dilemmaState(v.me, v.t.dilemmas[d.id]).attention).length;
+      // игра «Кто из нас?» не ждёт, если человек прямо сейчас на её экране
+      const watching = !panel.hidden && screen.kind === 'who';
+      return DS.filter((d) => dilemmaState(v.me, v.t.dilemmas[d.id]).attention).length + Number(whoAttention(v.t.who) && !watching);
     },
   };
 }

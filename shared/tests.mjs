@@ -288,3 +288,208 @@ export function pickLabel(d, pick, reader) {
   if (!pick) return '';
   return pick.option >= 0 ? personal(d.options[pick.option], reader) : pick.own;
 }
+
+// ───────── игра «Кто из нас?» ─────────
+
+/**
+ * Вопрос — и два имени. Каждый тайно выбирает, о ком он; ответ второго открывается, когда ответили оба.
+ * id (w1…) не менять и не перенумеровывать: результаты лежат в world.json. Новые вопросы — только в конец.
+ * Тексты одинаковы для обоих и написаны без рода (настоящее и будущее время), имена не склоняются.
+ * cat — тема (подряд две одной темы игра не даёт), tone — настроение: fun — смешной, sweet — романтичный,
+ * deep — серьёзный, tease — интригующий, wild — неожиданный (их игра тоже старается чередовать).
+ */
+export const WHO_CATS = {
+  char: { label: 'Характер', emoji: '🦊' },
+  love: { label: 'Отношения', emoji: '💞' },
+  home: { label: 'Семья и быт', emoji: '🏡' },
+  fun: { label: 'Смешное и нелепое', emoji: '🤪' },
+  future: { label: 'Будущее и решения', emoji: '🚀' },
+  habits: { label: 'Привычки и мелочи', emoji: '☕' },
+};
+
+export const WHO_GAME = [
+  // характер и личность
+  { id: 'w1', cat: 'char', tone: 'tease', text: 'Кто из нас хитрее?' },
+  { id: 'w2', cat: 'char', tone: 'tease', text: 'Кто чаще добивается своего — и делает вид, что всё вышло само?' },
+  { id: 'w3', cat: 'char', tone: 'deep', text: 'Кто лучше прячет эмоции, когда внутри всё кипит?' },
+  { id: 'w4', cat: 'char', tone: 'tease', text: 'Кто сразу почувствует, что другой что-то недоговаривает?' },
+  { id: 'w5', cat: 'char', tone: 'fun', text: 'Кто заметит новую серёжку, переставленную вазу и чужую стрижку?' },
+  { id: 'w6', cat: 'char', tone: 'fun', text: 'Кто чаще сначала делает, а потом думает?' },
+  { id: 'w7', cat: 'char', tone: 'tease', text: 'Кто уговорит кого угодно на что угодно?' },
+  { id: 'w8', cat: 'char', tone: 'fun', text: 'Кто будет спорить до последнего — даже когда уже ясно, кто прав?' },
+  { id: 'w9', cat: 'char', tone: 'sweet', text: 'Кто из нас в душе большой ребёнок?' },
+  { id: 'w10', cat: 'char', tone: 'deep', text: 'Кто первым заступится за незнакомого человека?' },
+  { id: 'w11', cat: 'char', tone: 'deep', text: 'Кто сомневается в себе чаще, чем стоило бы?' },
+  { id: 'w12', cat: 'char', tone: 'fun', text: 'Кто переделает всё три раза, лишь бы было идеально?' },
+  { id: 'w13', cat: 'char', tone: 'deep', text: 'Кому проще признать свою ошибку?' },
+  { id: 'w14', cat: 'char', tone: 'fun', text: 'Кто заговорит с незнакомцем в очереди — и уйдёт с новым другом?' },
+  { id: 'w15', cat: 'char', tone: 'fun', text: 'Кто азартнее — в играх, спорах и на распродажах?' },
+  { id: 'w16', cat: 'char', tone: 'tease', text: 'Кто из нас ревнивее?' },
+  { id: 'w17', cat: 'char', tone: 'deep', text: 'Кто тяжелее переносит, когда планы рушатся в последний момент?' },
+  { id: 'w18', cat: 'char', tone: 'wild', text: 'Чьей интуиции стоит доверять больше?' },
+  { id: 'w19', cat: 'char', tone: 'deep', text: 'Кто смелее, когда по-настоящему страшно?' },
+  { id: 'w20', cat: 'char', tone: 'deep', text: 'Кто больше переживает из-за чужого мнения?' },
+
+  // отношения
+  { id: 'w21', cat: 'love', tone: 'sweet', text: 'Кто первым напишет «мир?» после ссоры?' },
+  { id: 'w22', cat: 'love', tone: 'tease', text: 'Кому из нас нужно больше внимания?' },
+  { id: 'w23', cat: 'love', tone: 'sweet', text: 'Кто чаще устраивает сюрпризы?' },
+  { id: 'w24', cat: 'love', tone: 'sweet', text: 'Кто помнит мелочи: любимый вкус мороженого, дату первой прогулки, имя соседского кота?' },
+  { id: 'w25', cat: 'love', tone: 'deep', text: 'Чья забота тише, но надёжнее?' },
+  { id: 'w26', cat: 'love', tone: 'tease', text: 'Кто чаще начинает разговор со слов «нам надо поговорить»?' },
+  { id: 'w27', cat: 'love', tone: 'sweet', text: 'Кто лучше понимает другого без слов?' },
+  { id: 'w28', cat: 'love', tone: 'sweet', text: 'От кого первым прозвучало «люблю»?' },
+  { id: 'w29', cat: 'love', tone: 'sweet', text: 'Кто дольше смотрит на другого, когда тот не замечает?' },
+  { id: 'w30', cat: 'love', tone: 'sweet', text: 'Кто чаще первым пишет «доброе утро»?' },
+  { id: 'w31', cat: 'love', tone: 'sweet', text: 'Кто дарит подарки точно в сердце?' },
+  { id: 'w32', cat: 'love', tone: 'deep', text: 'Кто сильнее волнуется, когда второй долго не отвечает?' },
+  { id: 'w33', cat: 'love', tone: 'deep', text: 'Кто из нас лучше умеет слушать?' },
+  { id: 'w34', cat: 'love', tone: 'sweet', text: 'Кто первым обнимет после тяжёлого дня — без лишних вопросов?' },
+  { id: 'w35', cat: 'love', tone: 'sweet', text: 'Кто бережно хранит наши билеты, записки и фото?' },
+  { id: 'w36', cat: 'love', tone: 'sweet', text: 'Кто чаще говорит комплименты?' },
+  { id: 'w37', cat: 'love', tone: 'deep', text: 'Кто легче прощает?' },
+  { id: 'w38', cat: 'love', tone: 'deep', text: 'Кого наши отношения изменили сильнее?' },
+  { id: 'w39', cat: 'love', tone: 'wild', text: 'Чьё сердце сдалось первым?' },
+  { id: 'w40', cat: 'love', tone: 'fun', text: 'Кто чаще присылает «смотри, это мы» — мемы и видео про пары?' },
+
+  // семья и быт
+  { id: 'w41', cat: 'home', tone: 'tease', text: 'Кто будет главным в нашей семье — по-настоящему, а не на словах?' },
+  { id: 'w42', cat: 'home', tone: 'deep', text: 'Кто будет строже с детьми?' },
+  { id: 'w43', cat: 'home', tone: 'fun', text: 'Кто будет чаще стоять у плиты?' },
+  { id: 'w44', cat: 'home', tone: 'deep', text: 'Кому доверим семейный бюджет?' },
+  { id: 'w45', cat: 'home', tone: 'fun', text: 'Кто возьмётся за ремонт — и правда его закончит?' },
+  { id: 'w46', cat: 'home', tone: 'fun', text: 'Кто притащит домой ненужную вещь, «потому что красиво»?' },
+  { id: 'w47', cat: 'home', tone: 'sweet', text: 'Кто будет баловать детей?' },
+  { id: 'w48', cat: 'home', tone: 'deep', text: 'Кто будет вставать ночью к плачущему малышу?' },
+  { id: 'w49', cat: 'home', tone: 'fun', text: 'Кто разбрасывает вещи по всей квартире?' },
+  { id: 'w50', cat: 'home', tone: 'fun', text: 'Кто устроит генеральную уборку в субботу в девять утра?' },
+  { id: 'w51', cat: 'home', tone: 'fun', text: 'Кто лучше договорится с мастером, соседями и управляющей компанией?' },
+  { id: 'w52', cat: 'home', tone: 'tease', text: 'Кто будет за рулём в семейной поездке?' },
+  { id: 'w53', cat: 'home', tone: 'wild', text: 'Кто принесёт домой котёнка, ни с кем не посоветовавшись?' },
+  { id: 'w54', cat: 'home', tone: 'deep', text: 'Кто будет помнить дни рождения всех родственников?' },
+  { id: 'w55', cat: 'home', tone: 'sweet', text: 'Кто будет сочинять детям сказки на ночь?' },
+  { id: 'w56', cat: 'home', tone: 'tease', text: 'Чьё слово будет решающим, когда выбираем интерьер?' },
+  { id: 'w57', cat: 'home', tone: 'fun', text: 'Кто дольше всех занимает ванную?' },
+  { id: 'w58', cat: 'home', tone: 'fun', text: 'Кто дольше собирается, когда мы уже опаздываем?' },
+  { id: 'w59', cat: 'home', tone: 'sweet', text: 'Кто станет любимцем родителей другого?' },
+  { id: 'w60', cat: 'home', tone: 'sweet', text: 'Кто будет отвечать за праздники: ёлку, гостей и салаты?' },
+
+  // смешное и нелепое
+  { id: 'w61', cat: 'fun', tone: 'fun', text: 'Кто скорее потеряется в незнакомом городе?' },
+  { id: 'w62', cat: 'fun', tone: 'fun', text: 'Кто может потратить все деньги за один день?' },
+  { id: 'w63', cat: 'fun', tone: 'wild', text: 'Кто дольше продержится без телефона?' },
+  { id: 'w64', cat: 'fun', tone: 'wild', text: 'Кто скорее станет знаменитым — и чем?' },
+  { id: 'w65', cat: 'fun', tone: 'fun', text: 'Кто засыпает на середине фильма — даже самого долгожданного?' },
+  { id: 'w66', cat: 'fun', tone: 'fun', text: 'С кем чаще случаются странные истории?' },
+  { id: 'w67', cat: 'fun', tone: 'fun', text: 'Кто рассмеётся в самый неподходящий момент?' },
+  { id: 'w68', cat: 'fun', tone: 'wild', text: 'Кто дольше протянет в зомби-апокалипсисе?' },
+  { id: 'w69', cat: 'fun', tone: 'wild', text: 'Кто первым побежит под дождём без зонта — и будет счастлив?' },
+  { id: 'w70', cat: 'fun', tone: 'fun', text: 'Кто договорится с иностранцем одними жестами?' },
+  { id: 'w71', cat: 'fun', tone: 'wild', text: 'Кто первым закажет самое странное блюдо в меню?' },
+  { id: 'w72', cat: 'fun', tone: 'fun', text: 'Кто станет звездой караоке после двух песен?' },
+  { id: 'w73', cat: 'fun', tone: 'sweet', text: 'Кто разговаривает с чужими котами и собаками на улице?' },
+  { id: 'w74', cat: 'fun', tone: 'tease', text: 'Кто втихаря съест последний кусок пиццы?' },
+  { id: 'w75', cat: 'fun', tone: 'fun', text: 'Кто проиграет спор и честно выполнит самое глупое желание?' },
+  { id: 'w76', cat: 'fun', tone: 'fun', text: 'Кто чаще спотыкается на ровном месте?' },
+  { id: 'w77', cat: 'fun', tone: 'fun', text: 'Кто отправит сообщение не тому человеку?' },
+  { id: 'w78', cat: 'fun', tone: 'fun', text: 'Кто поверит в розыгрыш на первое апреля?' },
+  { id: 'w79', cat: 'fun', tone: 'sweet', text: 'Кто устроит танцы на кухне без всякого повода?' },
+  { id: 'w80', cat: 'fun', tone: 'fun', text: 'Кто перепутает соль с сахаром — и не заметит?' },
+
+  // будущее и жизненные решения
+  { id: 'w81', cat: 'future', tone: 'deep', text: 'Кто скорее решится переехать в другую страну?' },
+  { id: 'w82', cat: 'future', tone: 'wild', text: 'Кто предложит спонтанное путешествие с вылетом завтра утром?' },
+  { id: 'w83', cat: 'future', tone: 'deep', text: 'Кто откроет свой бизнес?' },
+  { id: 'w84', cat: 'future', tone: 'deep', text: 'Кто спокойнее переживёт неожиданные перемены?' },
+  { id: 'w85', cat: 'future', tone: 'deep', text: 'Кто быстрее принимает важные решения?' },
+  { id: 'w86', cat: 'future', tone: 'wild', text: 'Кто исполнит самую необычную мечту?' },
+  { id: 'w87', cat: 'future', tone: 'wild', text: 'Кто напишет книгу или снимет фильм?' },
+  { id: 'w88', cat: 'future', tone: 'fun', text: 'Кто и в восемьдесят будет ходить в походы с рюкзаком?' },
+  { id: 'w89', cat: 'future', tone: 'deep', text: 'Кто упорнее будет копить на большую мечту?' },
+  { id: 'w90', cat: 'future', tone: 'deep', text: 'Кто решится сменить профессию и начать с нуля?' },
+  { id: 'w91', cat: 'future', tone: 'sweet', text: 'Кто первым всерьёз заговорит о свадьбе?' },
+  { id: 'w92', cat: 'future', tone: 'tease', text: 'Кто будет зарабатывать больше через десять лет?' },
+  { id: 'w93', cat: 'future', tone: 'wild', text: 'Кто выучит новый язык ради одной-единственной поездки?' },
+  { id: 'w94', cat: 'future', tone: 'sweet', text: 'Кого будут сильнее обожать наши внуки?' },
+  { id: 'w95', cat: 'future', tone: 'tease', text: 'Кто через двадцать лет будет выглядеть моложе?' },
+  { id: 'w96', cat: 'future', tone: 'fun', text: 'Кто заведёт огород и будет гордиться каждым огурцом?' },
+  { id: 'w97', cat: 'future', tone: 'wild', text: 'Кто уговорит другого прыгнуть с парашютом?' },
+  { id: 'w98', cat: 'future', tone: 'sweet', text: 'Кто будет беречь наши семейные традиции?' },
+  { id: 'w99', cat: 'future', tone: 'deep', text: 'Кто составит план на пять лет — и будет ему следовать?' },
+  { id: 'w100', cat: 'future', tone: 'tease', text: 'Кто скорее станет начальником?' },
+
+  // привычки и мелочи
+  { id: 'w101', cat: 'habits', tone: 'fun', text: 'Кто дольше выбирает, что заказать в кафе?' },
+  { id: 'w102', cat: 'habits', tone: 'fun', text: 'Кто таскает сладкое на ночь?' },
+  { id: 'w103', cat: 'habits', tone: 'fun', text: 'Кто ставит десять будильников — и всё равно просыпает?' },
+  { id: 'w104', cat: 'habits', tone: 'fun', text: 'Кто дочитывает инструкции до конца?' },
+  { id: 'w105', cat: 'habits', tone: 'fun', text: 'У кого в телефоне тысяча непрочитанных и сто открытых вкладок?' },
+  { id: 'w106', cat: 'habits', tone: 'fun', text: 'Кто ночью перетягивает одеяло?' },
+  { id: 'w107', cat: 'habits', tone: 'fun', text: 'Кто ходит так быстро, что второму приходится догонять?' },
+  { id: 'w108', cat: 'habits', tone: 'fun', text: 'Кто фотографирует еду, прежде чем съесть?' },
+  { id: 'w109', cat: 'habits', tone: 'wild', text: 'Кто разговаривает во сне?' },
+  { id: 'w110', cat: 'habits', tone: 'fun', text: 'Кто откладывает дела на последний момент?' },
+  { id: 'w111', cat: 'habits', tone: 'fun', text: 'Кто чаще теряет ключи, наушники и зарядки?' },
+  { id: 'w112', cat: 'habits', tone: 'fun', text: 'Кто трижды вернётся проверить, выключен ли утюг?' },
+  { id: 'w113', cat: 'habits', tone: 'fun', text: 'Кто громче всех смеётся над собственными шутками?' },
+  { id: 'w114', cat: 'habits', tone: 'sweet', text: 'Кто плачет над мультфильмами?' },
+  { id: 'w115', cat: 'habits', tone: 'fun', text: 'Кто без утреннего кофе опасен для окружающих?' },
+  { id: 'w116', cat: 'habits', tone: 'wild', text: 'Кто замечает совпадения вроде 11:11 и загадывает желание?' },
+  { id: 'w117', cat: 'habits', tone: 'fun', text: 'Кто хранит пакет с пакетами — «вдруг пригодятся»?' },
+  { id: 'w118', cat: 'habits', tone: 'fun', text: 'Кто гуглит симптомы и находит у себя всё сразу?' },
+  { id: 'w119', cat: 'habits', tone: 'fun', text: 'Кто пересматривает один и тот же сериал по кругу?' },
+  { id: 'w120', cat: 'habits', tone: 'sweet', text: 'Кто первым тянется к пледу и какао, едва похолодает?' },
+];
+
+export const WHO_BY_ID = new Map(WHO_GAME.map((q) => [q.id, q]));
+export const WHO_PICKS = ['pupu', 'denko'];
+
+/** Как вышло: same — назвали одного и того же; mutual — каждый показал на другого; self — каждый на себя. */
+export function whoOutcome(r) {
+  if (r.pupu === r.denko) return 'same';
+  return r.pupu === 'denko' ? 'mutual' : 'self';
+}
+
+/**
+ * Итоги по сыгранным вопросам ({ id, pupu, denko, at }): сколько совпало, кого называли чаще, где разошлись
+ * (сначала то, где расходились чаще всего за все игры) и где показали друг на друга.
+ */
+export function whoStats(records, top = 8) {
+  const s = { answered: records.length, same: 0, mutual: 0, self: 0, differ: 0, rate: null, named: { pupu: 0, denko: 0 }, cats: {}, disputed: [], mutualIds: [] };
+  const per = new Map();
+  for (const r of records) {
+    const o = whoOutcome(r);
+    s[o] += 1;
+    s.named[r.pupu] += 1;
+    s.named[r.denko] += 1;
+    const q = WHO_BY_ID.get(r.id);
+    if (q) {
+      const c = (s.cats[q.cat] ??= { n: 0, same: 0 });
+      c.n += 1;
+      if (o === 'same') c.same += 1;
+    }
+    const p = per.get(r.id) ?? { id: r.id, n: 0, same: 0, mutual: 0, self: 0, at: 0, last: null };
+    p.n += 1;
+    p[o] += 1;
+    if ((r.at ?? 0) >= p.at) {
+      p.at = r.at ?? 0;
+      p.last = { pupu: r.pupu, denko: r.denko };
+    }
+    per.set(r.id, p);
+  }
+  s.differ = s.mutual + s.self;
+  s.rate = records.length ? s.same / records.length : null;
+  const rows = [...per.values()];
+  const out = (p) => ({ id: p.id, n: p.n, differ: p.mutual + p.self, mutual: p.mutual, last: p.last });
+  s.disputed = rows
+    .filter((p) => p.mutual + p.self > 0)
+    .sort((a, b) => b.mutual + b.self - (a.mutual + a.self) || (b.mutual + b.self) / b.n - (a.mutual + a.self) / a.n || b.at - a.at)
+    .slice(0, top)
+    .map(out);
+  s.mutualIds = rows
+    .filter((p) => p.mutual > 0)
+    .sort((a, b) => b.mutual - a.mutual || b.at - a.at)
+    .slice(0, top)
+    .map(out);
+  return s;
+}

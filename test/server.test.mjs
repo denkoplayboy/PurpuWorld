@@ -222,6 +222,93 @@ test('тесты через сервер: ответ второго скрыт �
   assert.equal(ok.data.world.tests.dilemmas.d5.result.text, '15 минут на главное');
 });
 
+test('«Кто из нас?» через сервер: выбор второго скрыт, пока не выбрал сам; гость не играет', async () => {
+  const start = await call('/api/world/who-next', 111, {});
+  const id = start.data.world.tests.who.cur.id;
+  assert.match(id, /^w\d+$/);
+  await call('/api/world/who', 111, { id, pick: 'denko' });
+  const seen = (await call('/api/world', 222)).data.tests.who;
+  assert.deepEqual(seen.cur, { id, mine: null, theirs: true });
+  assert.doesNotMatch(JSON.stringify(seen), /picks/);
+  const done = await call('/api/world/who', 222, { id, pick: 'denko' });
+  assert.deepEqual([done.data.world.tests.who.last.pupu, done.data.world.tests.who.last.denko], ['denko', 'denko']);
+  assert.equal((await call('/api/world/who', 222, { id, pick: 'pupu' })).data.error, 'who_moved');
+  assert.equal((await call('/api/world/who-next', 333, {})).status, 403);
+  // оба жмут «Дальше» — вопрос один и тот же
+  const n1 = await call('/api/world/who-next', 222, {});
+  const n2 = await call('/api/world/who-next', 111, {});
+  assert.equal(n1.data.world.tests.who.cur.id, n2.data.world.tests.who.cur.id);
+  assert.notEqual(n1.data.world.tests.who.cur.id, id);
+});
+
+test('ход приходит второму по живому каналу сразу; метка из ответа на ход избавляет от лишней загрузки', async () => {
+  const live = (await call('/api/live')).data;
+  const waiting = call(`/api/live?v=${encodeURIComponent(live.v)}`);
+  const t0 = Date.now();
+  const res = await call('/api/world/compat', 222, { id: 'c3', value: 2 });
+  const woke = await waiting;
+  assert.ok(Date.now() - t0 < 1500, 'долгий запрос не ждёт до конца');
+  assert.equal(woke.data.rev, res.data.rev);
+  assert.ok(woke.data.rev > live.rev);
+  // клиент берёт метку из ответа на ход — следующий опрос получает 304
+  const again = await fetch(`${BASE}/api/world`, { headers: { 'x-init-data': initData(222), 'if-none-match': res.data.tag } });
+  assert.equal(again.status, 304);
+});
+
+test('совместное сердечко: 0/2 → 1/2 → 2/2 → 1/2; опоздавший запрос не перебивает новый; гость не держит', async () => {
+  const hold = (user, holding, sid, seq) => call('/api/hearts/hold', user, { holding, sid, seq });
+  const s0 = (await call('/api/live')).data;
+  assert.equal(s0.count, 0);
+  const waiting = call(`/api/live?v=${encodeURIComponent(s0.v)}`);
+  const a = await hold(111, true, 'phone-a', 1);
+  assert.deepEqual([a.status, a.data.count, a.data.holding], [200, 1, { pupu: true, denko: false }]);
+  assert.equal((await waiting).data.count, 1, 'второй узнаёт сразу');
+  const b = await hold(222, true, 'phone-b', 1);
+  assert.deepEqual([b.data.count, b.data.holding], [2, { pupu: true, denko: true }]);
+  await new Promise((r) => setTimeout(r, 120));
+  assert.ok((await call('/api/live')).data.together >= 100, 'сервер считает, сколько держат вместе');
+  // «держу», обогнанный «отпустил» с того же телефона, ничего не меняет
+  const late = await hold(111, false, 'phone-a', 0);
+  assert.equal(late.data.count, 2);
+  const off = await hold(111, false, 'phone-a', 2);
+  assert.deepEqual([off.data.count, off.data.holding, off.data.together], [1, { pupu: false, denko: true }, 0]);
+  assert.equal((await hold(333, true, 'guest', 1)).status, 403);
+  assert.equal((await call('/api/hearts/hold', null, { holding: true })).status, 403);
+  await hold(222, false, 'phone-b', 2);
+  assert.equal((await call('/api/live')).data.count, 0);
+});
+
+test('совместное сердечко не залипает: без подтверждения «держу» снимается само, ждущий узнаёт сразу', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'purpu-hold-'));
+  const port = PORT + 7;
+  const p = await startServer(dir, port, { HOLD_TTL_MS: '400', LIVE_WAIT_MS: '700' });
+  const at = (path, user, body) =>
+    fetch(`http://127.0.0.1:${port}${path}`, { method: body ? 'POST' : 'GET', headers: { 'content-type': 'application/json', 'x-init-data': user ? initData(user) : '' }, body: body ? JSON.stringify(body) : undefined }).then((r) => r.json());
+  try {
+    const held = await at('/api/hearts/hold', 111, { holding: true, sid: 'x', seq: 1 });
+    assert.equal(held.count, 1);
+    const t0 = Date.now();
+    const gone = await at(`/api/live?v=${encodeURIComponent(held.v)}`); // пропала сеть: подтверждений больше нет
+    assert.equal(gone.count, 0);
+    assert.ok(Date.now() - t0 >= 300 && Date.now() - t0 < 700, `снялось через ${Date.now() - t0} мс`);
+    // без перемен долгий запрос отвечает сам, с той же меткой
+    const t1 = Date.now();
+    const idle = await at(`/api/live?v=${encodeURIComponent(gone.v)}`);
+    assert.equal(idle.v, gone.v);
+    assert.ok(Date.now() - t1 >= 650);
+    // подтверждения идут — держит дольше срока
+    await at('/api/hearts/hold', 222, { holding: true, sid: 'y', seq: 1 });
+    for (let i = 2; i <= 4; i++) {
+      await new Promise((r) => setTimeout(r, 250));
+      await at('/api/hearts/hold', 222, { holding: true, sid: 'y', seq: i });
+    }
+    assert.equal((await at('/api/live')).holding.denko, true);
+  } finally {
+    await stop(p);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('статика: сжатие и проверка по ETag', { skip: !existsSync(new URL('../dist/index.html', import.meta.url)) && 'нет dist/ (сначала npm run build)' }, async () => {
   const res = await fetch(`${BASE}/`, { headers: { 'accept-encoding': 'br' } });
   assert.equal(res.status, 200);
