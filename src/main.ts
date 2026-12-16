@@ -1128,7 +1128,10 @@ setupHearts({
   lite: () => planet.quality.name === 'low',
   toast,
 });
-setTab('world');
+// Кнопка «Зажать сердечко» в сообщении бота открывает сразу «Сердечки»: в личке — адрес с ?tab=hearts,
+// по ссылке t.me/…?startapp=hearts — параметр запуска.
+const openHearts = new URLSearchParams(location.search).get('tab') === 'hearts' || tg?.initDataUnsafe?.start_param === 'hearts';
+setTab(openHearts ? 'hearts' : 'world');
 updateSky();
 setInterval(tickTime, 15_000);
 void refresh().then(() => {

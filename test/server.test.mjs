@@ -192,6 +192,77 @@ test('бот: команда даёт ссылку на мини приложе�
   }
 });
 
+test('бот: зажал сердечко — второму сразу сообщение с фразой и кнопкой на «Сердечки»; без повторов и спама', async () => {
+  const sent = [];
+  const api = createServer(async (req, res) => {
+    let body = '';
+    for await (const c of req) body += c;
+    const method = req.url.split('/').pop();
+    if (method === 'sendMessage') sent.push({ ...JSON.parse(body), t: Date.now() });
+    const result = method === 'getMe' ? { username: 'purpu_bot' } : method === 'getWebhookInfo' ? { url: '' } : true;
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, result }));
+  });
+  await new Promise((r) => api.listen(0, '127.0.0.1', r));
+  const dir = mkdtempSync(join(tmpdir(), 'purpu-nudge-'));
+  const port = PORT + 3000;
+  const p = await startServer(dir, port, { TELEGRAM_API: `http://127.0.0.1:${api.address().port}`, PUBLIC_URL: 'https://planet.example', NUDGE_COOLDOWN_MS: '1500' });
+  const hold = (user, holding, seq) =>
+    fetch(`http://127.0.0.1:${port}/api/hearts/hold`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-init-data': initData(user) },
+      body: JSON.stringify({ holding, sid: `s${user}`, seq }),
+    });
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const until = async (n) => {
+    for (let i = 0; i < 40 && sent.length < n; i++) await wait(25);
+  };
+  try {
+    // Аня зажала — Денко (id 222) сразу получает сообщение про Аню
+    const t0 = Date.now();
+    await hold(111, true, 1);
+    await until(1);
+    assert.equal(sent.length, 1);
+    assert.ok(sent[0].t - t0 < 1000, 'сразу, а не по таймеру');
+    assert.equal(String(sent[0].chat_id), '222');
+    assert.match(sent[0].text, /Аня|Ани|Ане/);
+    assert.doesNotMatch(sent[0].text, /Денко/);
+    assert.deepEqual(sent[0].reply_markup.inline_keyboard[0][0].web_app, { url: 'https://planet.example/?tab=hearts' });
+    // «всё ещё держу» раз в секунду — не новое сообщение
+    await hold(111, true, 2);
+    // Денко зажал, когда Аня уже держит: 2/2 сразу, писать ей незачем
+    await hold(222, true, 1);
+    await wait(200);
+    assert.equal(sent.length, 1);
+    await hold(222, false, 2);
+    // отпустила и сразу зажала снова — в пределах паузы молчим
+    await hold(111, false, 3);
+    await hold(111, true, 4);
+    await wait(200);
+    assert.equal(sent.length, 1, 'не спамим');
+    await hold(111, false, 5);
+    // Денко зажал один — Ане (id 111) сообщение про Денко
+    await hold(222, true, 3);
+    await until(2);
+    assert.equal(String(sent[1].chat_id), '111');
+    assert.match(sent[1].text, /Денко/);
+    await hold(222, false, 4);
+    // после паузы Аня снова зовёт — уже другой фразой
+    await wait(1600);
+    await hold(111, true, 6);
+    await until(3);
+    assert.equal(String(sent[2].chat_id), '222');
+    assert.notEqual(sent[2].text, sent[0].text);
+    // гость не зовёт никого
+    await hold(333, true, 1);
+    await wait(200);
+    assert.equal(sent.length, 3);
+  } finally {
+    await stop(p);
+    api.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('опрос мира: без изменений — 304 без тела; метка у каждого своя', async () => {
   const first = await fetch(`${BASE}/api/world`, { headers: { 'x-init-data': initData(111) } });
   const tag = first.headers.get('etag');
