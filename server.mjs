@@ -12,6 +12,7 @@ import {
   compatAnswer, dilemmaPick, dilemmaPropose, dilemmaRespond, dilemmaYield, dilemmaRedo, iqStart, iqAnswer, iqReview, expireIq,
   whoAnswer, whoNext, whoNewGame, GameError, PLAYERS, NAMES,
 } from './shared/game.mjs';
+import { makeNudger } from './shared/nudges.mjs';
 
 const PORT = Number(process.env.PORT ?? 8080);
 const DATA_DIR = process.env.DATA_DIR ?? './data';
@@ -46,6 +47,9 @@ const HOLD_TTL_MS = Number(process.env.HOLD_TTL_MS) || 3000;
 // Сколько живой запрос ждёт перемен, прежде чем ответить «ничего нового» (меньше таймаутов прокси).
 const LIVE_WAIT_MS = Number(process.env.LIVE_WAIT_MS) || 25_000;
 const MAX_WAITERS = 200;
+// Зажал сердечко — бот сразу пишет второму («Аня скучает по тебе 💜»). Не чаще раза в NUDGE_COOLDOWN_MS от каждого,
+// чтобы «зажал — отпустил — зажал» не превращалось в поток сообщений.
+const NUDGE_COOLDOWN_MS = Number(process.env.NUDGE_COOLDOWN_MS ?? 60_000);
 
 /**
  * JSON-файл на томе: чтение с защитой от порчи и запись по очереди через временный файл.
@@ -196,10 +200,11 @@ async function botApi(method, params) {
   return data.result;
 }
 
-function appLink() {
+/** Ссылка на мини приложение; start — куда открыть (например, 'hearts'), приходит клиенту в start_param. */
+function appLink(start = '') {
   return APP_SHORT_NAME
-    ? `https://t.me/${botUsername}/${APP_SHORT_NAME}`
-    : `https://t.me/${botUsername}?startapp`;
+    ? `https://t.me/${botUsername}/${APP_SHORT_NAME}${start ? `?startapp=${start}` : ''}`
+    : `https://t.me/${botUsername}?startapp${start ? `=${start}` : ''}`;
 }
 
 // Сообщение, которое уходит в чат: картинка, счёт секторов прямо сейчас и кнопка, открывающая мини приложение.
@@ -428,6 +433,24 @@ function settleHolds(now, before = heldKey()) {
   if (heldKey() !== before) liveChanged();
 }
 
+// Сообщение бота второму, когда один зажал сердечко. Только в личку с ботом (chat_id — его id в Telegram), фраза
+// каждый раз другая (shared/nudges.mjs), кнопка открывает сразу «Сердечки». Если второй и так держит — молчим.
+const nudger = makeNudger();
+const lastNudge = { pupu: -Infinity, denko: -Infinity };
+
+function nudge(from, now) {
+  const to = from === 'pupu' ? 'denko' : 'pupu';
+  const chatId = to === 'pupu' ? PUPU_ID : DENKO_ID;
+  if (!BOT_TOKEN || !chatId || holds[to] > now || now - lastNudge[from] < NUDGE_COOLDOWN_MS) return;
+  lastNudge[from] = now;
+  const button = PUBLIC_URL
+    ? { text: '💞 Зажать сердечко', web_app: { url: `${PUBLIC_URL}/?tab=hearts` } }
+    : botUsername ? { text: '💞 Зажать сердечко', url: appLink('hearts') } : null;
+  botApi('sendMessage', { chat_id: chatId, text: nudger(from), ...(button && { reply_markup: { inline_keyboard: [[button]] } }) })
+    // второй ещё не нажимал /start у бота или остановил его — Telegram не даст написать первым
+    .catch((e) => console.error('сообщение о сердечке не ушло:', e.message));
+}
+
 // POST /api/hearts/hold { holding, sid, seq } — «держу» / «отпустил». Только игроки (гостям — 403, старой подписи — 401).
 async function handleHold(req, res) {
   if (req.method !== 'POST') return res.writeHead(405).end();
@@ -447,9 +470,11 @@ async function handleHold(req, res) {
   // Запрос с того же устройства, но старше уже принятого (сеть переставила их местами), — не в счёт.
   if (!(sid && mark && mark.sid === sid && seq <= mark.seq)) {
     const before = heldKey();
+    const was = holds[player] > now;
     holdMark[player] = { sid, seq };
     holds[player] = body?.holding === true ? now + HOLD_TTL_MS : 0;
     settleHolds(now, before);
+    if (!was && holds[player]) nudge(player, now); // только что зажал — а не очередное «всё ещё держу»
   }
   return sendJson(res, 200, { ...liveState(now), waited: 0 });
 }
