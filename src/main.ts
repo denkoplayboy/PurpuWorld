@@ -1,16 +1,18 @@
 import './style.css';
+import { flatPlanet, type PlanetApi } from './planet/fallback';
 import { PlanetView, styleCode, type CellPaint, type MemoryPin } from './planet/planet';
 import { saveChoice, type QualityName } from './planet/quality';
-import { fetchWorld, act, ApiError, insideTelegram, devAs, setDevAs, type Action, type Player, type WorldView, type SectorView, type Memory } from './api';
+import { fetchWorld, act, whenExpired, ApiError, insideTelegram, devAs, setDevAs, type Action, type Player, type WorldView, type SectorView, type Memory } from './api';
 import { hourIn, skyAt, TIMEZONES } from './daynight';
 import { setupHearts, heartsVisible, heartsRefresh } from './hearts';
 import { setupLive, onLive } from './live';
 import * as fx from './fx';
 import { setupTests } from './tests';
-import { BANK, THEMES, genderize } from '../shared/questions.mjs';
+import { ACTIVE_BANK, BANK, THEMES, genderize } from '../shared/questions.mjs';
+import { NAMES, named, about } from '../shared/names.mjs';
 
 const tg = window.Telegram?.WebApp;
-const NAME: Record<Player, string> = { pupu: 'Пупу', denko: 'Денко' };
+const NAME: Record<Player, string> = NAMES;
 const STYLES: [string, string][] = [['glow', 'Сияние'], ['crystal', 'Кристалл'], ['stripes', 'Полоски'], ['dots', 'Точки']];
 const SWATCHES = ['#a855f7', '#ec4899', '#f472b6', '#8b5cf6', '#39ff88', '#22d3ee', '#facc15', '#fb923c', '#60a5fa', '#f43f5e'];
 
@@ -40,7 +42,16 @@ let busy = false;
 const hourParam = new URLSearchParams(location.search).get("hour");
 let hourOverride: number | null = !insideTelegram && hourParam !== null && !Number.isNaN(Number(hourParam)) ? Number(hourParam) : null;
 
-const planet = new PlanetView($('scene'));
+// Без WebGL (старый WebView, компьютер без ускорения) конструктор сцены бросает ошибку — играем без 3D.
+function makePlanet(): PlanetApi {
+  try {
+    return new PlanetView($('scene'));
+  } catch (e) {
+    console.warn('3D-планета недоступна:', e);
+    return flatPlanet($('scene'));
+  }
+}
+const planet = makePlanet();
 const SECTORS = planet.cells.length;
 
 // ───────── Telegram ─────────
@@ -102,9 +113,8 @@ function setupStage(): void {
   });
   // Взялся за планету посреди набора — клавиатура прячется, планета снова живая.
   scene.addEventListener('pointerdown', () => {
-    if (!isTyping()) return;
-    planet.pause('typing', false);
-    (document.activeElement as HTMLElement).blur();
+    if (isTyping()) (document.activeElement as HTMLElement).blur();
+    planet.pause('typing', false); // и когда поле уже убрали с экрана, а событие ухода фокуса не пришло
   });
 }
 
@@ -134,10 +144,12 @@ function memoriesOf(w: WorldView): Memory[] {
   return w.sectors.flatMap((s) => s.memories.filter((m): m is Memory => 'question' in m));
 }
 
-function applyWorld(w: WorldView): void {
-  // Ответ фонового опроса мог прийти позже ответа на ход: старый вид не должен откатить планету.
-  if (world && w.now < world.now) return;
-  world = w;
+// Какие сектора были под защитой при последней покраске: защита кончается сама, без хода и без нового вида мира.
+let paintedLocks = '';
+const locksKey = (w: WorldView) => w.sectors.map((s) => (s.owner && isLocked(s) ? 1 : 0)).join('');
+
+function paintSectors(w: WorldView): void {
+  paintedLocks = locksKey(w);
   const paint: CellPaint[] = w.sectors.map((s) => ({
     color: s.owner ? w.players[s.owner].color : null,
     style: s.owner ? styleCode(w.players[s.owner].style) : 0,
@@ -145,8 +157,28 @@ function applyWorld(w: WorldView): void {
     awaiting: Boolean(s.awaiting),
   }));
   planet.paintCells(paint);
+}
+
+/** Время идёт и без ходов: снять метку защиты с планеты и обновить «ещё N мин» на открытом листе. */
+function tickTime(): void {
+  updateSky();
+  if (!world) return;
+  const changed = paintedLocks !== locksKey(world);
+  if (changed) {
+    paintSectors(world);
+    planet.select(selected);
+  }
+  const s = selected >= 0 && !$('sheet').hidden && !busy ? world.sectors[selected] : null;
+  if (s && (changed || isLocked(s) || s.myAttempts?.blockedUntil)) refreshSheetSafely();
+}
+
+function applyWorld(w: WorldView): void {
+  // Ответ фонового опроса мог прийти позже ответа на ход: старый вид не должен откатить планету.
+  if (world && w.now < world.now) return;
+  world = w;
+  paintSectors(w);
   planet.select(selected);
-  const pins: MemoryPin[] = w.sectors.flatMap((s) => s.memories.map((m) => ({ id: m.id, sector: s.id, theme: m.theme })));
+  const pins: MemoryPin[] = w.sectors.flatMap((s) => s.memories.map((m) => ({ id: m.id, sector: s.id, theme: m.theme, color: 'about' in m ? w.players[m.about].color : undefined })));
   planet.setMemories(pins);
   if (w.me) fx.tint(w.players[w.me].color);
   renderScore();
@@ -168,11 +200,22 @@ function renderBadge(): void {
   el.textContent = n ? String(n) : '';
 }
 
+// Подпись Telegram устарела: опрос больше ничего не даст, просим открыть приложение заново.
+let sessionOver = false;
+whenExpired(() => {
+  if (sessionOver) return;
+  sessionOver = true;
+  document.body.insertAdjacentHTML('beforeend', `<div class="expired glass" role="alert"><p>Приложение открыто больше суток. Закрой его и открой заново, чтобы играть дальше.</p>${tg ? '<button type="button" class="cta cta--inline">Закрыть</button>' : ''}</div>`);
+  document.querySelector('.expired button')?.addEventListener('click', () => tg?.close());
+});
+
 async function refresh(): Promise<void> {
+  if (sessionOver) return;
   try {
     const w = await fetchWorld();
     if (w) applyWorld(w); // null — с прошлого раза ничего не изменилось
-  } catch {
+  } catch (e) {
+    if (e instanceof ApiError && e.code === 'expired') return;
     toast('Планета не отвечает. Попробую ещё раз чуть позже.');
   }
 }
@@ -182,8 +225,8 @@ function renderScore(): void {
   const count = { pupu: 0, denko: 0 };
   for (const s of world.sectors) if (s.owner) count[s.owner] += 1;
   const dot = (p: Player) => `<i class="dot" style="--c:${world!.players[p].color}"></i>`;
-  $('score').innerHTML = `${dot('pupu')}<b>${count.pupu}</b><span class="vs">Пупу · Денко</span><b>${count.denko}</b>${dot('denko')}`;
-  $('score').setAttribute('aria-label', `Пупу: ${count.pupu} секторов, Денко: ${count.denko}`);
+  $('score').innerHTML = `${dot('pupu')}<b>${count.pupu}</b><span class="vs">${NAME.pupu} · ${NAME.denko}</span><b>${count.denko}</b>${dot('denko')}`;
+  $('score').setAttribute('aria-label', `${NAME.pupu}: ${count.pupu} секторов, Денко: ${count.denko}`);
 }
 
 // Если игрок отвоевал сектор и закрыл приложение, не рассказав о себе, — напомним.
@@ -262,9 +305,9 @@ function themeChip(theme: string): string {
 }
 
 function pickBank(): void {
-  const used = new Set([...(world?.usedBankIds ?? []), ...(world?.hiddenBankIds ?? [])]);
-  const free = BANK.filter((q) => !used.has(q.id) && !(draft?.kind === 'bank' && draft.id === q.id));
-  const pool = free.length ? free : BANK.filter((q) => !used.has(q.id));
+  const used = new Set([...(world?.usedBankIds ?? []), ...(world?.hiddenBankIds ?? []), ...(world?.toldBankIds ?? [])]);
+  const free = ACTIVE_BANK.filter((q) => !used.has(q.id) && !(draft?.kind === 'bank' && draft.id === q.id));
+  const pool = free.length ? free : ACTIVE_BANK.filter((q) => !used.has(q.id));
   const q = pool[Math.floor(Math.random() * pool.length)];
   draft = q ? { kind: 'bank', id: q.id } : { kind: 'custom', text: '', theme: 'misc' };
 }
@@ -299,7 +342,7 @@ function questionPicker(me: Player): string {
 
 const answerField = (label: string, id = 'answer', value = '') => `<label class="field"><span>${label}</span>
   <input id="${id}" maxlength="80" autocomplete="off" enterkeyhint="done" placeholder="Коротко: 1–3 слова" value="${esc(value)}" />
-  <small class="muted">Регистр не важен. Несколько верных вариантов — через «/»: кот / котик</small></label>`;
+  <small class="muted">Регистр, падеж и число не важны. Несколько верных вариантов — через «/»: кот / котик</small></label>`;
 
 // «с первой попытки», «со второй», «с третьей», дальше цифрами.
 const FROM_TRY = ['', 'с первой попытки', 'со второй попытки', 'с третьей попытки'];
@@ -337,18 +380,20 @@ function renderSheet(): void {
       <button type="button" class="nav-arrow" data-nav="1" aria-label="Сектор №${((s.id + 1) % SECTORS) + 1}">›</button></span> ${ownerTag}</h3>`;
 
   if (!me) {
-    html += `<p class="muted">Это планета для двоих. Можно крутить и смотреть, а играть могут только Пупу и Денко.</p>`;
+    html += `<p class="muted">Это планета для двоих. Можно крутить и смотреть, а играть могут только Аня и Денко.</p>`;
     body.innerHTML = html;
     return;
   }
   const rival: Player = me === 'pupu' ? 'denko' : 'pupu';
   const left = world.players[me].neutralLeft;
 
+  // Опустевший сектор можно занять и сверх своей половины (правило — captureNeutral в shared/game.mjs).
+  const emptied = !s.owner && s.memories.length > 0;
   if (!s.owner) {
-    if (left <= 0) {
-      html += `<p>Ты ${fem('занял', me)} свою половину планеты. Нейтральные больше брать нельзя — отвоёвывай сектора у ${NAME[rival]}, угадывая факты.</p>`;
+    if (left <= 0 && !emptied) {
+      html += `<p>Ты ${fem('занял', me)} свою половину планеты. Нейтральные больше брать нельзя — отвоёвывай сектора у ${named(rival, 'gen')}, угадывая факты.</p>`;
     } else {
-      html += `<p class="muted">Ответь на вопрос о себе — сектор станет твоим. Потом ${NAME[rival]} сможет его отвоевать, только угадав ответ. Свободных захватов: <b>${left}</b>.</p>`;
+      html += `<p class="muted">Ответь на вопрос о себе — сектор станет твоим. Потом ${NAME[rival]} сможет его отвоевать, только угадав ответ. ${emptied ? 'Сектор опустел, поэтому в твою половину не считается.' : `Свободных захватов: <b>${left}</b>.`}</p>`;
       html += questionPicker(me) + answerField('Твой ответ о себе');
       html += `<button type="button" class="cta" data-act="capture">Захватить</button>`;
     }
@@ -367,7 +412,7 @@ function renderSheet(): void {
       if (s.q && editing === s.id) {
         html += `<div class="qcard">${themeChip(s.q.theme)}<p class="qcard__text">${esc(questionText(s.q.text, me))}</p>
           ${answerField('Новый ответ', 'answer', s.myAnswer ?? '')}
-          <p class="muted small">Если ответ поменяется, у ${NAME[rival]} попытки в этом секторе начнутся заново, а в журнале появится запись — без самого ответа.</p>
+          <p class="muted small">Если ответ поменяется, у ${named(rival, 'gen')} попытки в этом секторе начнутся заново, а в журнале появится запись — без самого ответа.</p>
           <div class="row row--end"><button type="button" class="ghost" data-act="edit-cancel">Отмена</button>
           <button type="button" class="cta cta--inline" data-act="edit">Сохранить</button></div></div>`;
       } else if (s.q) {
@@ -407,6 +452,8 @@ function renderSheet(): void {
   }
   html += memoriesList(s);
   body.innerHTML = html;
+  // Поле ввода могло исчезнуть вместе с фокусом, а Safari в этом случае не сообщает об уходе фокуса.
+  planet.pause('typing', isTyping());
   body.querySelectorAll<HTMLElement>('button').forEach(fx.pressable);
   body.querySelector<HTMLInputElement>('#answer, #guess')?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') body.querySelector<HTMLButtonElement>('.cta')?.click();
@@ -446,8 +493,10 @@ async function doAction(kind: 'capture' | 'answer' | 'guess' | 'edit', btn: HTML
     const at = planet.screenOf(sectorId);
     const color = res.world.players[me].color;
     busy = false;
-    draft = null;
-    if (kind === 'edit') editing = -1;
+    // Пока шёл запрос, человек мог перелистнуть на другой сектор и начать писать там — его черновик не трогаем.
+    const same = selected === sectorId;
+    if (draftSector === sectorId) draft = null;
+    if (kind === 'edit' && editing === sectorId) editing = -1;
     applyWorld(res.world);
     if (kind === 'edit') {
       haptic('success');
@@ -476,7 +525,7 @@ async function doAction(kind: 'capture' | 'answer' | 'guess' | 'edit', btn: HTML
       haptic('error');
       toast(res.attemptsLeft ? `Мимо. Осталось попыток: ${res.attemptsLeft}` : 'Мимо. Попытки кончились — сектор откроется через сутки.');
     }
-    renderSheet();
+    if (same) renderSheet();
   } catch (e) {
     busy = false;
     btn.disabled = false;
@@ -571,7 +620,7 @@ function openMemory(id: string): void {
   if (!world) return;
   const m = memoriesOf(world).find((x) => x.id === id);
   if (!m) {
-    if (!world.me) toast('Воспоминания видят только Пупу и Денко');
+    if (!world.me) toast('Воспоминания видят только Аня и Денко');
     return;
   }
   selected = m.sector;
@@ -585,7 +634,7 @@ function openMemory(id: string): void {
       <p class="muted small">${t.building} · сектор №${m.sector + 1}</p>
       <p class="memory__q">${esc(questionText(m.question, m.about))}</p>
       <p class="memory__a">${answerWithMatch(m)}</p>
-      <p class="muted small">Факт о ${NAME[m.about]} · ${fem('угадал', m.guessedBy)} ${NAME[m.guessedBy]} · ${date}</p>
+      <p class="muted small">Факт ${about(m.about)} · ${fem('угадал', m.guessedBy)} ${NAME[m.guessedBy]} · ${date}</p>
       ${memoryDetails(m)}
       <button type="button" class="ghost" data-act="back">← К сектору</button>
     </div>`;
@@ -639,7 +688,7 @@ function renderAlbum(): void {
     .sort((a, b) => b.at - a.at);
   const el = $('album');
   if (!world.me) {
-    el.innerHTML = `<li class="empty">Альбом видят только Пупу и Денко.</li>`;
+    el.innerHTML = `<li class="empty">Альбом видят только Аня и Денко.</li>`;
     return;
   }
   el.innerHTML = list.length
@@ -650,7 +699,7 @@ function renderAlbum(): void {
             <span class="album__icon" aria-hidden="true">${t.emoji}</span>
             <span><span class="album__q">${esc(questionText(m.question, m.about))}</span>
             <b class="album__a">${answerWithMatch(m)}</b>
-            <span class="muted small">о ${NAME[m.about]} · ${new Date(m.at).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' })}${m.tries ? ` · ${esc(fromTry(m.tries))}${m.wrong?.length ? `, мимо: ${esc(m.wrong.join(', '))}` : ''}` : ''}</span></span>
+            <span class="muted small">${about(m.about)} · ${new Date(m.at).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' })}${m.tries ? ` · ${esc(fromTry(m.tries))}${m.wrong?.length ? `, мимо: ${esc(m.wrong.join(', '))}` : ''}` : ''}</span></span>
           </button></li>`;
         })
         .join('')
@@ -672,7 +721,7 @@ function renderNews(): void {
   search.closest('label')!.hidden = !world?.me;
   if (!world?.me) {
     find.innerHTML = '';
-    el.innerHTML = `<li class="empty">Журнал видят только Пупу и Денко.</li>`;
+    el.innerHTML = `<li class="empty">Журнал видят только Аня и Денко.</li>`;
     return;
   }
   const id = parseSectorQuery(search.value);
@@ -740,6 +789,7 @@ const tests = setupTests({
   },
   toast,
   haptic,
+  rendered: () => planet.pause('typing', isTyping()),
   changed: () => renderBadge(),
 });
 
@@ -852,7 +902,7 @@ function renderSettings(): void {
         .join('')}</ul>`;
     }
   } else {
-    html += `<p class="muted">Настройки доступны Пупу и Денко.</p>`;
+    html += `<p class="muted">Настройки доступны Ане и Денко.</p>`;
   }
   // Вид планеты — у каждого на своём устройстве, сохраняется сразу (без «Готово»): это не общая карта.
   const q = planet.quality.name;
@@ -866,7 +916,7 @@ function renderSettings(): void {
     // Только для отладки в обычном браузере: выбрать игрока и время.
     const as = devAs();
     html += `<h3 class="panel__sub">Отладка (вне Telegram)</h3>
-      <div class="chips">${[['pupu', 'Пупу'], ['denko', 'Денко'], ['guest', 'Гость']].map(([k, l]) => `<button type="button" class="pill ${as === k ? 'is-on' : ''}" data-as="${k}">${l}</button>`).join('')}</div>
+      <div class="chips">${[['pupu', NAME.pupu], ['denko', 'Денко'], ['guest', 'Гость']].map(([k, l]) => `<button type="button" class="pill ${as === k ? 'is-on' : ''}" data-as="${k}">${l}</button>`).join('')}</div>
       <label class="field"><span>Час: <b id="hour-val">${hourOverride === null ? 'сейчас' : hourOverride.toFixed(2)}</b></span>
       <input type="range" id="hour" min="0" max="24" step="0.05" value="${hourOverride ?? hourIn(me ? TIMEZONES[me] : undefined)}" /></label>
       <button type="button" class="ghost" data-act="hour-now">Вернуть реальное время</button>`;
@@ -1058,6 +1108,14 @@ function setupChrome(): void {
   };
 }
 
+// Телефон вернул WebGL свёрнутому приложению: планету надо пересобрать перезапуском страницы. Но если человек
+// что-то набирает, ждём, пока допишет: остальной интерфейс работает и без планеты.
+planet.onRestored = () => {
+  const fields = document.querySelectorAll<HTMLInputElement>('#sheet:not([hidden]) :is(input, textarea), #panel-tests:not([hidden]) :is(input, textarea)');
+  if (busy || isTyping() || [...fields].some((f) => f.value.trim())) return void setTimeout(planet.onRestored, 1500);
+  location.reload();
+};
+
 // ───────── старт ─────────
 setupTelegram();
 setupStage();
@@ -1072,7 +1130,7 @@ setupHearts({
 });
 setTab('world');
 updateSky();
-setInterval(updateSky, 30_000);
+setInterval(tickTime, 15_000);
 void refresh().then(() => {
   if (!localStorage.getItem('hintSeen')) {
     $('hint').textContent = world?.me ? 'Крути планету пальцем, щипком отдаляй. Коснись сектора, чтобы захватить его.' : 'Крути планету пальцем, щипком отдаляй.';

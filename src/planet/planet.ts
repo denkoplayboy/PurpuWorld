@@ -28,6 +28,7 @@ export interface MemoryPin {
   id: string;
   sector: number;
   theme: string;
+  color?: string; // цвет того, о ком воспоминание; гость его не знает
 }
 
 const STYLE_CODE: Record<string, number> = { glow: 0, crystal: 1, stripes: 2, dots: 3 };
@@ -84,6 +85,9 @@ export class PlanetView {
   private frameMs = 16;
   private tmp = new THREE.Vector3();
   private weatherAt = (d: THREE.Vector3) => this.weather.at(d);
+
+  /** Контекст WebGL вернулся: планету нужно пересобрать перезапуском страницы. Когда — решает интерфейс. */
+  onRestored: () => void = () => location.reload();
 
   constructor(private host: HTMLElement) {
     this.cells = buildGrid();
@@ -166,7 +170,7 @@ export class PlanetView {
       e.preventDefault();
       this.running = false;
     });
-    canvas.addEventListener('webglcontextrestored', () => location.reload());
+    canvas.addEventListener('webglcontextrestored', () => this.onRestored());
     this.start();
   }
 
@@ -269,11 +273,10 @@ export class PlanetView {
 
   setMemories(pins: MemoryPin[]): void {
     this.pins = pins;
-    const key = pins.map((p) => p.id + p.theme).join(',');
+    const key = pins.map((p) => p.id + p.theme + p.color).join(',');
     if (key === this.memoryKey) return;
     this.memoryKey = key;
-    for (const o of this.buildings.children) o.traverse((m) => (m as THREE.Mesh).geometry?.dispose());
-    this.buildings.clear();
+    this.buildings.clear(); // геометрия построек общая (шаблоны в buildings.ts) — её не выбрасываем
     this.ticks = [];
     const bySector = new Map<number, MemoryPin[]>();
     for (const p of pins) bySector.set(p.sector, [...(bySector.get(p.sector) ?? []), p]);
@@ -285,13 +288,15 @@ export class PlanetView {
       const u = new THREE.Vector3().crossVectors(up, n).normalize();
       const v = new THREE.Vector3().crossVectors(n, u);
       list.forEach((pin, i) => {
-        const { group, tick } = makeBuilding(pin.theme);
+        const { group, tick } = makeBuilding(pin.theme, pin.color);
         const ring = list.length === 1 ? 0 : 0.06;
         const a = (i / list.length) * Math.PI * 2 + sector;
         const pos = n.clone().addScaledVector(u, Math.cos(a) * ring).addScaledVector(v, Math.sin(a) * ring).normalize();
         group.position.copy(pos).multiplyScalar(this.surfaceR(pos) - 0.001);
-        group.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), pos);
-        group.rotateY(a);
+        // фасад — к югу, откуда обычно смотрит камера; лёгкий поворот, чтобы соседи не стояли строем
+        const east = new THREE.Vector3().crossVectors(up, pos).normalize();
+        group.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(east, pos, new THREE.Vector3().crossVectors(east, pos)));
+        group.rotateY(Math.sin(a * 2.7) * 0.5);
         group.scale.setScalar(BUILDING_SCALE * (list.length > 3 ? 0.8 : 1));
         group.userData.memoryId = pin.id;
         group.traverse((o) => (o.userData.memoryId = pin.id));

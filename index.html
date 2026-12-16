@@ -54,7 +54,7 @@
       <h2 class="panel__title">Альбом воспоминаний</h2>
       <div class="filters" id="album-filter" role="group" aria-label="Чьи воспоминания">
         <button type="button" class="pill is-on" data-f="all">Все</button>
-        <button type="button" class="pill" data-f="pupu">О Пупу</button>
+        <button type="button" class="pill" data-f="pupu">Об Ане</button>
         <button type="button" class="pill" data-f="denko">О Денко</button>
       </div>
       <ul class="album" id="album"></ul>
@@ -67,14 +67,14 @@
       <div class="duo" id="duo">
         <canvas class="duo__fx" id="duo-back" aria-hidden="true"></canvas>
         <p class="duo__count" id="duo-count" aria-live="polite"><b>0</b>/2</p>
-        <div class="duo__who"><span data-who="pupu">Пупу</span><span data-who="denko">Денко</span></div>
+        <div class="duo__who"><span data-who="pupu">Аня</span><span data-who="denko">Денко</span></div>
         <button class="heart" id="heart" type="button" aria-label="Сердечко: коснись — отправить, держи — держать вместе"><span class="heart__core">💜</span></button>
         <p class="duo__hint small" id="duo-hint"></p>
         <canvas class="duo__fx duo__fx--front" id="duo-front" aria-hidden="true"></canvas>
       </div>
       <p class="counter" id="counter"></p>
       <button class="cta" id="share" type="button">Отправить в чат</button>
-      <p class="muted small">В чат уйдёт счёт планеты прямо сейчас: сколько секторов у Пупу, у Денко и сколько свободно.</p>
+      <p class="muted small">В чат уйдёт счёт планеты прямо сейчас: сколько секторов у Ани, у Денко и сколько свободно.</p>
       <h3 class="panel__sub">Журнал новостей</h3>
       <label class="search">
         <span aria-hidden="true">🔍</span>
@@ -99,9 +99,9 @@
     </section>
 
     <nav class="tabs glass" role="tablist" aria-label="Разделы">
-      <button type="button" role="tab" data-tab="world" aria-selected="true"><span aria-hidden="true">🪐</span>Мир</button>
-      <button type="button" role="tab" data-tab="album" aria-selected="false"><span aria-hidden="true">📖</span>Альбом</button>
-      <button type="button" role="tab" data-tab="hearts" aria-selected="false"><span aria-hidden="true">💜</span>Сердечки</button>
+      <button type="button" role="tab" data-tab="world" aria-selected="true"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5.5"/><ellipse cx="12" cy="12" rx="11" ry="3.4" transform="rotate(-24 12 12)"/></svg>Мир</button>
+      <button type="button" role="tab" data-tab="album" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6C10 4.3 7 4 3.5 4.5v14C7 18 10 18.3 12 20c2-1.7 5-2 8.5-1.5v-14C17 4 14 4.3 12 6Zm0 0v14"/></svg>Альбом</button>
+      <button type="button" role="tab" data-tab="hearts" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20C5 15 3 12 3 8.6 3 6 5 4 7.4 4 9.3 4 11 5 12 7c1-2 2.7-3 4.6-3C19 4 21 6 21 8.6c0 3.4-2 6.4-9 11.4Z"/></svg>Сердечки</button>
     </nav>
 
     <div class="toast glass" id="toast" role="status" hidden></div>

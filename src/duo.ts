@@ -195,7 +195,7 @@ export class DuoFX {
     new ResizeObserver(() => this.measure()).observe(o.host);
   }
 
-  /** Цвета Пупу и Денко (их можно поменять в настройках). */
+  /** Цвета Ани и Денко (их можно поменять в настройках). */
   setColors(a: string, b: string): void {
     if (a === this.colors[0] && b === this.colors[1]) return;
     this.colors = [a, b, '#ff7ac8', '#ffd6f2'];
@@ -511,7 +511,7 @@ export class DuoFX {
     this.raf = requestAnimationFrame(this.frame);
   };
 
-  /** Свет вокруг: большое мягкое сияние, лучи, два «крыла» цветами Пупу и Денко и светлое ядро. Всё — в такт. */
+  /** Свет вокруг: большое мягкое сияние, лучи, два «крыла» цветами Ани и Денко и светлое ядро. Всё — в такт. */
   private drawAura(g: CanvasRenderingContext2D, L: number, b: number, q: number): void {
     if (L <= 0) return;
     const { cx, cy } = this;

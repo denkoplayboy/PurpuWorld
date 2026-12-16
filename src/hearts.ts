@@ -5,7 +5,8 @@
 // серверу «держу» и повторяет это раз в секунду, пока палец на сердечке; отпустил — «отпустил». Сервер раздаёт,
 // кто держит, через живой канал (src/live.ts) обоим сразу. Держат оба — 2/2 и общий эффект (src/duo.ts).
 // Залипнуть «держу» не может: без подтверждения сервер сам отпускает через 3 секунды.
-import { headers, insideTelegram, type Player } from './api';
+import { expired, headers, insideTelegram, type Player } from './api';
+import { NAMES, named } from '../shared/names.mjs';
 import { pressable } from './fx';
 import { applyLive, liveOnline, liveState, onLive, onLiveStatus, serverNow, type LiveState } from './live';
 import { DuoFX } from './duo';
@@ -15,7 +16,6 @@ const MAX_BATCH = 50; // столько же разрешает сервер з�
 const HOLD_DELAY_MS = 160; // короче — это касание, а не «держу»
 const HOLD_BEAT_MS = 1000; // как часто подтверждать «держу» (сервер ждёт до 3 с)
 const MAX_HOLD_MS = 10 * 60_000; // на всякий случай: дольше десяти минут не держим
-const NAME: Record<Player, string> = { pupu: 'Пупу', denko: 'Денко' };
 const other = (p: Player): Player => (p === 'pupu' ? 'denko' : 'pupu');
 
 export interface HeartsHost {
@@ -30,6 +30,7 @@ let pending = 0; // нажатия, которые ещё не дошли до �
 let inFlight = 0; // нажатия в отправляемом прямо сейчас запросе
 let flushTimer: number | undefined;
 let tabOpen = false;
+let stopped = false; // подпись устарела: нажатия ждут на экране, но слать их без перезапуска бесполезно
 
 function renderCounter(): void {
   const counter = document.getElementById('counter');
@@ -56,7 +57,7 @@ async function fetchTotal(): Promise<void> {
 
 async function flush(): Promise<void> {
   flushTimer = undefined;
-  if (inFlight || pending === 0) return;
+  if (inFlight || pending === 0 || stopped) return;
   inFlight = Math.min(pending, MAX_BATCH);
   pending -= inFlight;
   try {
@@ -68,6 +69,10 @@ async function flush(): Promise<void> {
     if (res.ok) {
       const data: { hearts: number } = await res.json();
       serverTotal = data.hearts;
+    } else if (res.status === 401) {
+      pending += inFlight;
+      stopped = true;
+      expired();
     } else if (res.status !== 403 && res.status !== 400) {
       pending += inFlight; // временная ошибка — отправим ещё раз
     }
@@ -76,7 +81,7 @@ async function flush(): Promise<void> {
   } finally {
     inFlight = 0;
     renderCounter();
-    if (pending) scheduleFlush(1000);
+    if (pending && !stopped) scheduleFlush(1000);
   }
 }
 
@@ -123,10 +128,15 @@ function sendHold(on: boolean, leaving = false): void {
   fetch('/api/hearts/hold', { method: 'POST', headers: headers(), body, keepalive: leaving })
     .then(async (res) => {
       if (res.ok) return applyLive((await res.json()) as LiveState, sentAt);
-      if (res.status === 403 && on) {
+      if (res.status === 401 && on) {
+        // подпись устарела: «держу» без перезапуска не пройдёт, а сервер сам отпустит через 3 секунды
         denied = true;
         release();
-        host.toast('Держать сердечко вдвоём могут только Пупу и Денко. Перезапусти приложение, если это ты.');
+        expired();
+      } else if (res.status === 403 && on) {
+        denied = true;
+        release();
+        host.toast(`Держать сердечко вдвоём могут только ${NAMES.pupu} и ${NAMES.denko}. Перезапусти приложение, если это ты.`);
       }
     })
     .catch(() => {
@@ -186,14 +196,14 @@ const mmss = (ms: number) => {
 };
 
 function hintText(d: Duo): string {
-  if (!d.me) return 'Держать сердечко вдвоём могут Пупу и Денко. А нажимать может каждый: касание — сердечко в общий счёт.';
+  if (!d.me) return `Держать сердечко вдвоём могут ${NAMES.pupu} и ${NAMES.denko}. А нажимать может каждый: касание — сердечко в общий счёт.`;
   const rival = other(d.me);
   if (!d.online) return holding ? 'Нет связи с планетой — держим, как только появится…' : 'Нет связи с планетой. Касания сохранятся и уйдут позже.';
   if (d.together) return `Вместе · ${mmss(Date.now() - togetherFrom)} 💞`;
   if (afterglow) return afterglow;
-  if (holding) return `Держишь… Ждём ${NAME[rival]}`;
-  if (d.held[rival]) return `${NAME[rival]} держит сердечко — зажми и ты!`;
-  return `Зажми сердечко и не отпускай. Когда ${NAME[rival]} зажмёт своё — оно засияет у обоих.`;
+  if (holding) return `Держишь… Ждём ${named(rival, 'acc')}`;
+  if (d.held[rival]) return `${NAMES[rival]} держит сердечко — зажми и ты!`;
+  return `Зажми сердечко и не отпускай. Когда ${NAMES[rival]} зажмёт своё — оно засияет у обоих.`;
 }
 
 function render(): void {
@@ -220,7 +230,7 @@ function render(): void {
   box.querySelectorAll<HTMLElement>('[data-who]').forEach((el) => {
     const p = el.dataset.who as Player;
     el.classList.toggle('is-on', d.held[p]);
-    el.textContent = d.me === p ? `${NAME[p]} · ты` : NAME[p];
+    el.textContent = d.me === p ? `${NAMES[p]} · ты` : NAMES[p];
   });
   box.classList.toggle('is-together', d.together);
   btn.classList.toggle('is-held', holding);
@@ -260,7 +270,7 @@ function render(): void {
   document.querySelector('.tabs [data-tab="hearts"]')?.classList.toggle('is-calling', calling);
   if (calling && Date.now() - lastCall > 60_000) {
     lastCall = Date.now();
-    host.toast(`${NAME[rival!]} держит сердечко — загляни в «Сердечки» 💞`);
+    host.toast(`${NAMES[rival!]} держит сердечко — загляни в «Сердечки» 💞`);
   }
 }
 
@@ -384,6 +394,7 @@ function setupShare(): void {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ initData: tg.initData }),
       });
+      if (res.status === 401) return void expired();
       if (!res.ok) throw new Error(String(res.status));
       const { id }: { id: string } = await res.json();
       tg.shareMessage(id, (sent) => {

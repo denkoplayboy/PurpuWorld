@@ -96,6 +96,8 @@ export interface TestsView {
   };
   dilemmas: Record<string, DilemmaView>;
   who: WhoView;
+  iq: Record<string, IqRoundView>;
+  iqHints: Record<string, string>;
 }
 
 export interface SectorView {
@@ -119,6 +121,7 @@ export interface WorldView {
   sectors: SectorView[];
   usedBankIds: string[];
   hiddenBankIds: string[];
+  toldBankIds: string[];
   news: { at: number; text: string; sector?: number }[];
   tests: TestsView | null;
 }
@@ -131,14 +134,48 @@ export interface ActResult {
   blockedUntil?: number;
   need?: 'same' | 'new';
   memory?: Memory;
+  review?: IqReviewItem[];
   tag?: string; // метка вида мира из ответа: следующий опрос получит 304, если ничего не поменялось
   rev?: number; // номер хода в мире (тот же, что в живом канале)
+}
+
+export interface IqScore {
+  right: number;
+  points: number;
+}
+/** Раунд «Битвы умов» глазами игрока. */
+export interface IqRoundView {
+  n: number;
+  half: IqScore | null;
+  total: IqScore | null;
+  theirN: number;
+  theirTotal: IqScore | null;
+  winner: Player | 'draw' | null;
+  cur: { at: number; text: string; art: string; options: string[] } | null;
+}
+export interface IqReviewItem {
+  text: string;
+  art: string;
+  options: string[];
+  right: number;
+  why: string;
+  mine: { pick: number | null; points: number };
+  theirs: { pick: number | null; points: number };
 }
 
 export class ApiError extends Error {
   constructor(public code: string, message: string) {
     super(message);
   }
+}
+
+// Приложение открыто больше суток: Telegram выдал подпись при запуске, и сервер её больше не принимает.
+// Игрок при этом остаётся игроком — показываем последний вид и просим открыть приложение заново.
+let onExpired = () => {};
+export const whenExpired = (fn: () => void) => void (onExpired = fn);
+export function expired(): ApiError {
+  onExpired();
+  return new ApiError('expired', 'Приложение открыто больше суток. Закрой его и открой заново.');
 }
 
 const tg = window.Telegram?.WebApp;
@@ -169,6 +206,7 @@ export async function fetchWorld(): Promise<WorldView | null> {
   if (worldTag) h['if-none-match'] = worldTag;
   const res = await fetch('/api/world', { headers: h, cache: 'no-store' });
   if (res.status === 304) return null;
+  if (res.status === 401) throw expired();
   if (!res.ok) throw new ApiError('http', `Сервер ответил ${res.status}`);
   const data = (await res.json()) as WorldView;
   worldTag = res.headers.get('etag') ?? '';
@@ -178,6 +216,7 @@ export async function fetchWorld(): Promise<WorldView | null> {
 export type Action =
   | 'capture' | 'guess' | 'answer' | 'edit' | 'look' | 'bank'
   | 'compat' | 'dilemma' | 'propose' | 'respond' | 'yield' | 'redo'
+  | 'iqstart' | 'iqanswer' | 'iqreview'
   | 'who' | 'who-next' | 'who-new';
 
 export async function act(action: Action, body: object): Promise<ActResult> {
@@ -188,6 +227,7 @@ export async function act(action: Action, body: object): Promise<ActResult> {
     throw new ApiError('network', 'Нет связи с планетой. Проверь интернет.');
   }
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401) throw expired();
   if (!res.ok) throw new ApiError(data.error ?? 'http', data.message ?? 'Что-то пошло не так');
   if (data.tag && tagFor === devAs()) worldTag = data.tag;
   return data;

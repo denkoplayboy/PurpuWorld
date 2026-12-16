@@ -2,14 +2,15 @@
 // Без зависимостей, только стандартная библиотека Node.
 import { createServer } from 'node:http';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import { readFile, writeFile, rename, mkdir, stat, open, readdir } from 'node:fs/promises';
+import { readFile, rename, mkdir, stat, open, readdir } from 'node:fs/promises';
 import { join, extname, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { brotliCompress, gzip, gzipSync, constants as zlib } from 'node:zlib';
 import {
   createWorld, reviveWorld, viewFor, captureNeutral, guess, answerPending, editAnswer, setBankHidden, setLook, planetSummary, expireAwaiting,
-  compatAnswer, dilemmaPick, dilemmaPropose, dilemmaRespond, dilemmaYield, dilemmaRedo, whoAnswer, whoNext, whoNewGame, GameError, PLAYERS,
+  compatAnswer, dilemmaPick, dilemmaPropose, dilemmaRespond, dilemmaYield, dilemmaRedo, iqStart, iqAnswer, iqReview, expireIq,
+  whoAnswer, whoNext, whoNewGame, GameError, PLAYERS, NAMES,
 } from './shared/game.mjs';
 
 const PORT = Number(process.env.PORT ?? 8080);
@@ -46,91 +47,97 @@ const HOLD_TTL_MS = Number(process.env.HOLD_TTL_MS) || 3000;
 const LIVE_WAIT_MS = Number(process.env.LIVE_WAIT_MS) || 25_000;
 const MAX_WAITERS = 200;
 
+/**
+ * JSON-файл на томе: чтение с защитой от порчи и запись по очереди через временный файл.
+ * - нет файла — начинаем с пустого; есть, но не читается — не пишем поверх, пока человек не разберётся;
+ * - содержимое повреждено — откладываем копию .bad-<время>, а не стираем молча;
+ * - пока ничего не менялось, файл не перезаписываем (в том числе при остановке машины).
+ */
+function jsonFile(file, snapshot, delay) {
+  let timer = null;
+  let dirty = false;
+  let readOnly = false;
+  let writing = Promise.resolve(); // две записи в один .tmp не должны перемешаться
+
+  async function write() {
+    if (!dirty || readOnly) return;
+    dirty = false;
+    const tmp = `${file}.tmp`;
+    const fh = await open(tmp, 'w');
+    try {
+      await fh.writeFile(JSON.stringify(snapshot()));
+      await fh.sync(); // данные на диске до rename: иначе после сбоя можно получить пустой файл
+    } finally {
+      await fh.close();
+    }
+    await rename(tmp, file);
+  }
+
+  function flush() {
+    clearTimeout(timer);
+    timer = null;
+    writing = writing.then(write).catch((e) => {
+      dirty = true;
+      console.error(`${file}: не сохранилось`, e);
+    });
+    return writing;
+  }
+
+  return {
+    flush,
+    schedule() {
+      dirty = true;
+      timer ??= setTimeout(flush, delay);
+    },
+    /** apply получает разобранный JSON и бросает ошибку, если содержимое не годится. */
+    async load(apply) {
+      let text;
+      try {
+        text = await readFile(file, 'utf8');
+      } catch (e) {
+        if (e.code !== 'ENOENT') {
+          readOnly = true;
+          console.error(`${file} не читается, сохранение выключено:`, e.message);
+        }
+        return;
+      }
+      try {
+        apply(JSON.parse(text));
+      } catch (e) {
+        const bad = `${file}.bad-${Date.now()}`;
+        await rename(file, bad).catch(() => (readOnly = true));
+        console.error(`${file} повреждён (${e.message}), копия: ${bad}`);
+      }
+    },
+  };
+}
+
 let hearts = 0;
-let saveTimer = null;
 let world = createWorld();
-let worldTimer = null;
-// Пока мир не изменился после загрузки, файл не перезаписываем (в том числе при остановке машины).
-let worldDirty = false;
-// Запись мира идёт строго по очереди: две записи в один .tmp не должны перемешаться.
-let worldWriting = Promise.resolve();
-// Файл мира был, но не прочитался: работу продолжаем, но не пишем поверх, пока человек не разберётся.
-let worldReadOnly = false;
+const heartsFile = jsonFile(DATA_FILE, () => ({ hearts }), 500);
+const worldFile = jsonFile(WORLD_FILE, () => world, 300);
 
 async function load() {
   await mkdir(DATA_DIR, { recursive: true });
-  try {
-    const data = JSON.parse(await readFile(DATA_FILE, 'utf8'));
-    if (Number.isSafeInteger(data.hearts) && data.hearts >= 0) hearts = data.hearts;
-  } catch {
-    // файла ещё нет — начинаем с нуля
-  }
+  await heartsFile.load((data) => {
+    if (!Number.isSafeInteger(data?.hearts) || data.hearts < 0) throw new Error('нет числа hearts');
+    hearts = data.hearts;
+  });
+  await worldFile.load((data) => {
+    if (!Array.isArray(data?.sectors)) throw new Error('нет списка секторов');
+    world = reviveWorld(data);
+  });
   console.log(`hearts loaded: ${hearts}`);
-  let text = null;
-  try {
-    text = await readFile(WORLD_FILE, 'utf8');
-  } catch (e) {
-    if (e.code !== 'ENOENT') {
-      worldReadOnly = true;
-      console.error('world.json не читается, сохранение мира выключено:', e.message);
-    }
-    // ENOENT: мира ещё нет — начинаем с нейтральной планеты
-  }
-  if (text !== null) {
-    try {
-      world = reviveWorld(JSON.parse(text));
-    } catch (e) {
-      // Повреждённый файл не стираем молча: откладываем копию и начинаем заново.
-      const bad = `${WORLD_FILE}.bad-${Date.now()}`;
-      await rename(WORLD_FILE, bad).catch(() => (worldReadOnly = true));
-      console.error(`world.json повреждён (${e.message}), копия: ${bad}`);
-    }
-  }
   if (BOT_TOKEN && (!PUPU_ID || !DENKO_ID)) console.warn('PUPU_ID или DENKO_ID не заданы: играть никто не сможет');
   console.log(`world loaded: ${world.sectors.filter((s) => s.owner).length} sectors owned`);
 }
 
-async function writeWorldFile() {
-  if (!worldDirty || worldReadOnly) return;
-  worldDirty = false;
-  const tmp = `${WORLD_FILE}.tmp`;
-  const fh = await open(tmp, 'w');
-  try {
-    await fh.writeFile(JSON.stringify(world));
-    await fh.sync(); // данные на диске до rename: иначе после сбоя можно получить пустой файл
-  } finally {
-    await fh.close();
-  }
-  await rename(tmp, WORLD_FILE);
-}
+// Подпись настоящая, но ей больше суток: приложение просто долго открыто. Это не гость и не подделка — клиенту
+// говорим об этом отдельно (401), чтобы он попросил открыть приложение заново, а не превращал игрока в гостя.
+const EXPIRED = Symbol('expired');
+const EXPIRED_BODY = { error: 'expired', message: 'Приложение открыто больше суток. Закрой его и открой заново' };
 
-function saveWorld() {
-  worldTimer = null;
-  worldWriting = worldWriting.then(writeWorldFile).catch((e) => {
-    worldDirty = true;
-    console.error('world save failed', e);
-  });
-  return worldWriting;
-}
-
-function scheduleWorldSave() {
-  worldDirty = true;
-  worldTimer ??= setTimeout(saveWorld, 300);
-}
-
-async function save() {
-  saveTimer = null;
-  // Пишем во временный файл и переименовываем: файл не испортится, если машину остановят посреди записи.
-  const tmp = `${DATA_FILE}.tmp`;
-  await writeFile(tmp, JSON.stringify({ hearts }));
-  await rename(tmp, DATA_FILE);
-}
-
-function scheduleSave() {
-  saveTimer ??= setTimeout(() => save().catch((e) => console.error('save failed', e)), 500);
-}
-
-// Проверяет подпись initData от Telegram. Возвращает параметры или null, если подпись неверна.
+// Проверяет подпись initData от Telegram. Возвращает параметры, EXPIRED или null, если подпись неверна.
 function verifyInitData(initData) {
   if (!BOT_TOKEN || typeof initData !== 'string' || !initData) return null;
   const params = new URLSearchParams(initData);
@@ -146,13 +153,9 @@ function verifyInitData(initData) {
   const given = Buffer.from(hash, 'hex');
   if (given.length !== expected.length || !timingSafeEqual(given, expected)) return null;
   const authDate = Number(params.get('auth_date'));
-  if (!Number.isFinite(authDate) || Date.now() / 1000 - authDate > INIT_DATA_TTL_S) return null;
+  if (!Number.isFinite(authDate)) return null;
+  if (Date.now() / 1000 - authDate > INIT_DATA_TTL_S) return EXPIRED;
   return params;
-}
-
-// Без токена принимаем нажатия от всех, с токеном — только из Telegram.
-function isAllowedInitData(initData) {
-  return !BOT_TOKEN || verifyInitData(initData) !== null;
 }
 
 function playerById(id) {
@@ -162,7 +165,7 @@ function playerById(id) {
   return null;
 }
 
-// Кто прислал запрос: 'pupu', 'denko' или null (гость).
+// Кто прислал запрос: 'pupu', 'denko', null (гость) или EXPIRED.
 // Без BOT_TOKEN (локальная разработка) подписи проверить нельзя, поэтому игрока выбирают заголовком x-dev-as.
 function identify(req) {
   if (!BOT_TOKEN) {
@@ -172,7 +175,7 @@ function identify(req) {
     return as === 'pupu' || as === 'denko' ? as : null;
   }
   const params = verifyInitData(req.headers['x-init-data']);
-  if (!params) return null;
+  if (!params || params === EXPIRED) return params;
   let id = '';
   try {
     id = String(JSON.parse(params.get('user') ?? '{}').id ?? '');
@@ -297,6 +300,7 @@ async function handleShare(req, res) {
     return sendJson(res, 400, { error: 'bad request' });
   }
   const params = verifyInitData(body?.initData);
+  if (params === EXPIRED) return sendJson(res, 401, EXPIRED_BODY);
   let userId;
   try {
     userId = params ? JSON.parse(params.get('user') ?? '{}').id : undefined;
@@ -361,10 +365,13 @@ async function handleApi(req, res) {
     if (!Number.isInteger(count) || count < 1 || count > MAX_BATCH) {
       return sendJson(res, 400, { error: 'bad count' });
     }
-    if (!isAllowedInitData(body.initData)) return sendJson(res, 403, { error: 'forbidden' });
+    // Без токена принимаем нажатия от всех, с токеном — только из Telegram.
+    const who = BOT_TOKEN ? verifyInitData(body.initData) : true;
+    if (who === EXPIRED) return sendJson(res, 401, EXPIRED_BODY);
+    if (!who) return sendJson(res, 403, { error: 'forbidden' });
 
     hearts += count;
-    scheduleSave();
+    heartsFile.schedule();
     liveChanged();
     return sendJson(res, 200, { hearts });
   }
@@ -421,11 +428,12 @@ function settleHolds(now, before = heldKey()) {
   if (heldKey() !== before) liveChanged();
 }
 
-// POST /api/hearts/hold { holding, sid, seq } — «держу» / «отпустил». Только Пупу и Денко.
+// POST /api/hearts/hold { holding, sid, seq } — «держу» / «отпустил». Только игроки (гостям — 403, старой подписи — 401).
 async function handleHold(req, res) {
   if (req.method !== 'POST') return res.writeHead(405).end();
   const player = identify(req);
-  if (!player) return sendJson(res, 403, { error: 'forbidden', message: 'Держать сердечко могут только Пупу и Денко' });
+  if (player === EXPIRED) return sendJson(res, 401, EXPIRED_BODY);
+  if (!player) return sendJson(res, 403, { error: 'forbidden', message: `Держать сердечко могут только ${NAMES.pupu} и ${NAMES.denko}` });
   let body;
   try {
     body = JSON.parse(await readBody(req, 1024));
@@ -477,15 +485,21 @@ const ACTIONS = {
   // Тесты «Мы» и «Дилеммы»
   compat: (p, b, now) => compatAnswer(world, p, { id: b.id, value: b.value, guess: b.guess }, now),
   dilemma: (p, b, now) => dilemmaPick(world, p, { id: b.id, option: b.option, own: b.own, why: b.why }, now),
-  propose: (p, b, now) => dilemmaPropose(world, p, { id: b.id, text: b.text }, now),
-  respond: (p, b, now) => dilemmaRespond(world, p, { id: b.id, ok: b.ok, note: b.note }, now),
+  propose: (p, b, now) => dilemmaPropose(world, p, { id: b.id, text: b.text, at: b.at }, now),
+  respond: (p, b, now) => dilemmaRespond(world, p, { id: b.id, ok: b.ok, note: b.note, at: b.at }, now),
   yield: (p, b, now) => dilemmaYield(world, p, { id: b.id }, now),
   redo: (p, b, now) => dilemmaRedo(world, p, { id: b.id }, now),
+  // «Битва умов»: время на вопрос считает сервер
+  iqstart: (p, b, now) => iqStart(world, p, { round: b.round }, now),
+  iqanswer: (p, b, now) => iqAnswer(world, p, { round: b.round, n: b.n, pick: b.pick ?? null }, now),
+  iqreview: (p, b) => iqReview(world, p, { round: b.round }),
   // «Кто из нас?»
   who: (p, b, now) => whoAnswer(world, p, { id: b.id, pick: b.pick }, now),
   'who-next': (p, b, now) => whoNext(world, p, now),
   'who-new': (p, b, now) => whoNewGame(world, p, now),
 };
+// Действия, которые только читают мир: ни сохранять, ни будить второго незачем.
+const READ_ONLY = new Set(['iqreview']);
 
 /**
  * Метка вида мира для опроса: если с прошлого раза для этого человека ничего не поменялось, отвечаем 304 без тела —
@@ -499,7 +513,13 @@ function worldTag(view) {
 async function handleWorld(req, res) {
   const url = new URL(req.url, 'http://localhost');
   const player = identify(req);
-  if (expireAwaiting(world, Date.now())) scheduleWorldSave();
+  if (player === EXPIRED) return sendJson(res, 401, EXPIRED_BODY);
+  const aged = [expireAwaiting(world, Date.now()), expireIq(world, Date.now())];
+  if (aged.includes(true)) {
+    worldFile.schedule();
+    rev += 1;
+    liveChanged(); // вышло время — второй увидит это сразу
+  }
   if (req.method === 'GET' && url.pathname === '/api/world') {
     const view = viewFor(world, player, Date.now());
     const tag = worldTag(view);
@@ -519,11 +539,13 @@ async function handleWorld(req, res) {
   const now = Date.now();
   try {
     const result = action(player, body ?? {}, now);
-    scheduleWorldSave();
-    rev += 1;
-    liveChanged(); // второй игрок узнает о ходе сразу, а не при следующем опросе
+    if (!READ_ONLY.has(name)) {
+      worldFile.schedule();
+      rev += 1;
+      liveChanged(); // второй игрок узнает о ходе сразу, а не при следующем опросе
+    }
     // Вместе с результатом отдаём свежий вид мира — клиенту не нужен второй запрос. tag — его метка для опроса.
-    const extra = result && 'correct' in result ? { correct: result.correct, attemptsLeft: result.attemptsLeft, blockedUntil: result.blockedUntil, need: result.need, memory: result.memory } : {};
+    const extra = result && 'correct' in result ? { correct: result.correct, attemptsLeft: result.attemptsLeft, blockedUntil: result.blockedUntil, need: result.need, memory: result.memory } : result?.review ? { review: result.review } : {};
     const view = viewFor(world, player, now);
     return sendJson(res, 200, { ok: true, ...extra, world: view, tag: worldTag(view), rev }, req);
   } catch (e) {
@@ -541,6 +563,7 @@ const MIME = {
   '.jpg': 'image/jpeg',
   '.ico': 'image/x-icon',
   '.json': 'application/json',
+  '.woff2': 'font/woff2',
 };
 const COMPRESSIBLE = new Set(['.html', '.js', '.css', '.svg', '.json']);
 const brotli = promisify(brotliCompress);
@@ -648,10 +671,7 @@ const server = createServer((req, res) => {
 
 async function shutdown() {
   // fly.io останавливает машину сигналом — успеваем сохранить счётчик.
-  if (saveTimer) clearTimeout(saveTimer);
-  if (worldTimer) clearTimeout(worldTimer);
-  await save().catch((e) => console.error('save failed', e));
-  await saveWorld();
+  await Promise.all([heartsFile.flush(), worldFile.flush()]);
   process.exit(0);
 }
 process.on('SIGTERM', shutdown);
