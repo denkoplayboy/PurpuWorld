@@ -1,6 +1,6 @@
 // Вкладка «Сердечки»: общий счётчик (как в первой версии) и кнопка «Отправить в чат»,
 // которая отправляет в чат счёт секторов прямо сейчас (сообщение собирает сервер).
-import { insideTelegram } from './api';
+import { expired, insideTelegram } from './api';
 import { pressable } from './fx';
 
 const tg = window.Telegram?.WebApp;
@@ -11,6 +11,7 @@ let serverTotal: number | null = null; // последнее значение с
 let pending = 0; // нажатия, которые ещё не дошли до сервера
 let inFlight = 0; // нажатия в отправляемом прямо сейчас запросе
 let flushTimer: number | undefined;
+let stopped = false; // подпись устарела: нажатия ждут на экране, но слать их без перезапуска бесполезно
 
 function renderCounter(): void {
   const counter = document.getElementById('counter');
@@ -37,7 +38,7 @@ async function fetchTotal(): Promise<void> {
 
 async function flush(): Promise<void> {
   flushTimer = undefined;
-  if (inFlight || pending === 0) return;
+  if (inFlight || pending === 0 || stopped) return;
   inFlight = Math.min(pending, MAX_BATCH);
   pending -= inFlight;
   try {
@@ -49,6 +50,10 @@ async function flush(): Promise<void> {
     if (res.ok) {
       const data: { hearts: number } = await res.json();
       serverTotal = data.hearts;
+    } else if (res.status === 401) {
+      pending += inFlight;
+      stopped = true;
+      expired();
     } else if (res.status !== 403 && res.status !== 400) {
       pending += inFlight; // временная ошибка — отправим ещё раз
     }
@@ -57,7 +62,7 @@ async function flush(): Promise<void> {
   } finally {
     inFlight = 0;
     renderCounter();
-    if (pending) scheduleFlush(1000);
+    if (pending && !stopped) scheduleFlush(1000);
   }
 }
 
@@ -132,6 +137,7 @@ function setupShare(): void {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ initData: tg.initData }),
       });
+      if (res.status === 401) return void expired();
       if (!res.ok) throw new Error(String(res.status));
       const { id }: { id: string } = await res.json();
       tg.shareMessage(id, (sent) => {

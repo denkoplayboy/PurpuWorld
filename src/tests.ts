@@ -1,4 +1,4 @@
-// Экран «Тесты» (кнопка в переключателе вверху): «Мы» — насколько вы похожи, и «Дилеммы» — поиск компромисса.
+// Экран «Тесты» (кнопка в переключателе вверху): «Битва умов» (iq.ts), «Мы» — насколько вы похожи, и «Дилеммы» — поиск компромисса.
 // Вопросы и подсчёт — shared/tests.mjs, правила и что кому видно — shared/game.mjs.
 import {
   COMPAT, COMPAT_BY_ID, DIMENSIONS, DILEMMAS, DILEMMA_BY_ID, compatResults, personal, valueLabel, verdict, pickLabel, similarity,
@@ -6,6 +6,8 @@ import {
 } from '../shared/tests.mjs';
 import type { Action, DilemmaPick, DilemmaView, Player, TestValue, TestsView, WorldView } from './api';
 import { pressable } from './fx';
+import { setupIq } from './iq';
+import { NAMES, named } from '../shared/names.mjs';
 
 interface CompatQ {
   id: string;
@@ -31,7 +33,7 @@ const QS = COMPAT as unknown as CompatQ[];
 const QBY = COMPAT_BY_ID as unknown as Map<string, CompatQ>;
 const DS = DILEMMAS as unknown as Dilemma[];
 const DBY = DILEMMA_BY_ID as unknown as Map<string, Dilemma>;
-const NAME: Record<Player, string> = { pupu: 'Пупу', denko: 'Денко' };
+const NAME: Record<Player, string> = NAMES;
 // Результаты показываем, когда общих ответов хватает, чтобы проценты что-то значили.
 const MIN_FOR_RESULTS = 10;
 
@@ -41,6 +43,8 @@ export interface TestsHost {
   act(action: Action, body: object): Promise<boolean>;
   toast(text: string): void;
   haptic(k: 'success' | 'error' | 'light'): void;
+  /** Экран перерисован: поле ввода могло исчезнуть вместе с фокусом. */
+  rendered(): void;
 }
 
 type Screen =
@@ -48,7 +52,9 @@ type Screen =
   | { kind: 'q'; id: string }
   | { kind: 'results' }
   | { kind: 'dilemmas' }
-  | { kind: 'd'; id: string };
+  | { kind: 'd'; id: string }
+  | { kind: 'iq' }
+  | { kind: 'iqr'; id: string };
 
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const pct = (x: number | null) => (x === null ? '—' : `${Math.round(x * 100)}%`);
@@ -61,15 +67,20 @@ export function setupTests(host: TestsHost) {
   let screen: Screen = { kind: 'home' };
   // Черновики: ответ на открытый вопрос, выбор в дилемме, набранные тексты.
   let draft: { id: string; value: TestValue | null; guess: TestValue | null } | null = null;
-  let pick: { id: string; option: number | null; own: string; why: string } | null = null;
+  // Черновик выбора у каждой дилеммы свой: листание ‹ › не стирает набранное.
+  type Pick = { id: string; option: number | null; own: string; why: string };
+  const picks = new Map<string, Pick>();
   const texts: Record<string, string> = {};
   let busy = false;
+  let shownAt: number | undefined;
   let stale = false;
 
   const view = (): { me: Player; t: TestsView } | null => {
     const w = host.world();
     return w?.me && w.tests ? { me: w.me, t: w.tests } : null;
   };
+
+  const iq = setupIq({ world: host.world, run: (a, b) => run(a, b), render: () => render(), toast: host.toast, haptic: host.haptic }, body);
 
   // ───────── «Мы» ─────────
   const nextOpen = (t: TestsView, after = -1): CompatQ | undefined => {
@@ -92,9 +103,9 @@ export function setupTests(host: TestsHost) {
     const ds = DS.map((d) => dilemmaState(me, t.dilemmas[d.id]));
     const agreed = ds.filter((s) => s.key === 'done').length;
     const waiting = ds.filter((s) => s.attention).length;
-    return `<div class="test-card">
+    return `${iq.cardHtml(me, t)}<div class="test-card">
         <div class="test-card__head"><span class="test-card__icon" aria-hidden="true">💞</span>
-          <div><h3>Мы</h3><p class="muted small">Насколько вы похожи: ${total} вопросов о жизни, привычках, ссорах, деньгах и мечтах. Ответы ${NAME[rival]} откроются там, где ответишь ты.</p></div></div>
+          <div><h3>Мы</h3><p class="muted small">Насколько вы похожи: ${total} вопросов о жизни, привычках, ссорах, деньгах и мечтах. Ответы ${named(rival, 'gen')} откроются там, где ответишь ты.</p></div></div>
         <div class="bars">${bar(`Ты`, mine / total, `${mine} из ${total}`)}${bar(NAME[rival], c.theirCount / total, `${c.theirCount} из ${total}`)}</div>
         ${res ? `<p class="test-card__score"><b>${pct(res.overall)}</b> сходства <span class="muted small">· по ${res.count} общим ответам${res.count < total ? ', пока не всё' : ''}</span></p>` : ''}
         <div class="row">
@@ -117,7 +128,7 @@ export function setupTests(host: TestsHost) {
 
   /** Поле ответа нужного типа. who — «кто из нас»; prefix отличает свой ответ от догадки о втором. */
   function inputHtml(q: CompatQ, me: Player, value: TestValue | null, prefix: 'v' | 'g', about: Player): string {
-    const opt = (i: number) => esc(personal(q.options![i], me));
+    const opt = (i: number) => esc(personal(q.options![i], about));
     switch (q.type) {
       case 'scale': {
         const dots = Array.from({ length: SCALE_MAX }, (_, i) => i + 1)
@@ -211,12 +222,12 @@ export function setupTests(host: TestsHost) {
       const mark = sim === 1 ? '✨ Совпало' : sim >= 0.5 ? '≈ Близко' : '↔ По-разному';
       html += `<div class="pair">
           <div><span class="muted small">Ты</span><b>${esc(valueLabel(q, c.mine[id], me))}</b></div>
-          <div><span class="muted small">${NAME[rival]}</span><b>${esc(valueLabel(q, theirs, me))}</b></div></div>
+          <div><span class="muted small">${NAME[rival]}</span><b>${esc(valueLabel(q, theirs, rival))}</b></div></div>
         <p class="pair__mark">${mark}</p>`;
       if (q.guess) {
         const mg = c.myGuess[id];
         const tg = c.theirGuess[id];
-        if (mg !== undefined) html += `<p class="muted small">Ты ${fem('думал', me)}, что ${NAME[rival]} ответит: «${esc(valueLabel(q, mg, me))}» — ${guessMark(similarity(q, mg, theirs))}</p>`;
+        if (mg !== undefined) html += `<p class="muted small">Ты ${fem('думал', me)}, что ${NAME[rival]} ответит: «${esc(valueLabel(q, mg, rival))}» — ${guessMark(similarity(q, mg, theirs))}</p>`;
         if (tg !== undefined) html += `<p class="muted small">${NAME[rival]} ${fem('думал', rival)} о тебе: «${esc(valueLabel(q, tg, me))}» — ${guessMark(similarity(q, tg, c.mine[id]))}</p>`;
       }
       const next = nextOpen(t, idx);
@@ -233,7 +244,7 @@ export function setupTests(host: TestsHost) {
     const ready = complete(q, draft.value) && (!q.guess || complete(q, draft.guess));
     const note = answered
       ? `Ответ сохранён. Поменять можно, пока не ${fem('ответил', rival)} ${NAME[rival]}.`
-      : `Ответ ${NAME[rival]} откроется здесь, когда ответите оба.`;
+      : `Ответ ${named(rival, 'gen')} откроется здесь, когда ответите оба.`;
     html += `<p class="muted small">${note}</p>
       <button type="button" class="cta" data-save ${ready && !busy ? '' : 'disabled'}>${answered ? 'Сохранить' : 'Ответить'}</button>`;
     return html;
@@ -251,7 +262,7 @@ export function setupTests(host: TestsHost) {
       const q = QBY.get(id)!;
       return `<li><p class="small">${DIMENSIONS[q.dim].emoji} ${esc(personal(q.text, me))}</p>
         <div class="pair pair--sm"><div><span class="muted small">Ты</span><b>${esc(valueLabel(q, t.compat.mine[id], me))}</b></div>
-        <div><span class="muted small">${NAME[rival]}</span><b>${esc(valueLabel(q, t.compat.theirs[id], me))}</b></div></div></li>`;
+        <div><span class="muted small">${NAME[rival]}</span><b>${esc(valueLabel(q, t.compat.theirs[id], rival))}</b></div></div></li>`;
     };
     const weak = r.dims.filter((d) => d.score !== null && d.score < 0.6);
     const know = (k: { score: number | null; n: number }) => (k.n ? `${pct(k.score)} <span class="muted small">(${k.n} догадок)</span>` : '<span class="muted small">ещё нет догадок</span>');
@@ -267,7 +278,7 @@ export function setupTests(host: TestsHost) {
         .map((d) => bar(`${DIMENSIONS[d.dim as keyof typeof DIMENSIONS].emoji} ${DIMENSIONS[d.dim as keyof typeof DIMENSIONS].label}`, d.score ?? 0, pct(d.score)))
         .join('')}</div>
       <h3 class="panel__sub">Насколько вы знаете друг друга</h3>
-      <p>Ты угадываешь ${NAME[rival]}: <b>${know(r.iKnow)}</b><br>${NAME[rival]} угадывает тебя: <b>${know(r.theyKnow)}</b></p>
+      <p>Ты угадываешь ${named(rival, 'acc')}: <b>${know(r.iKnow)}</b><br>${NAME[rival]} угадывает тебя: <b>${know(r.theyKnow)}</b></p>
       ${r.alike.length ? `<h3 class="panel__sub">Где вы совпали</h3><ul class="qa-list">${r.alike.map(row).join('')}</ul>` : ''}
       ${r.differ.length ? `<h3 class="panel__sub">Где вы разные</h3><ul class="qa-list">${r.differ.map(row).join('')}</ul>` : ''}
       ${weak.length ? `<h3 class="panel__sub">О чём поговорить</h3><ul class="talk">${weak.map((d) => `<li>${DIMENSIONS[d.dim as keyof typeof DIMENSIONS].emoji} ${esc(DIMENSIONS[d.dim as keyof typeof DIMENSIONS].talk)}</li>`).join('')}</ul>` : ''}
@@ -279,14 +290,14 @@ export function setupTests(host: TestsHost) {
   function dilemmaState(me: Player, st: DilemmaView | undefined): { key: string; label: string; attention: boolean } {
     const rival = other(me);
     if (!st || st.status === 'pick') {
-      if (st?.mine) return { key: 'wait', label: `ждём ${NAME[rival]}`, attention: false };
+      if (st?.mine) return { key: 'wait', label: `ждём ${named(rival, 'acc')}`, attention: false };
       if (st?.theirPicked) return { key: 'pick', label: `${NAME[rival]} ${fem('выбрал', rival)} — твоя очередь`, attention: true };
       return { key: 'new', label: 'новая', attention: false };
     }
     if (st.status === 'done') return { key: 'done', label: 'договорились ✓', attention: false };
     const last = st.proposals.at(-1);
     if (last && !last.reply) {
-      return last.by === me ? { key: 'talk', label: `ждём ответа ${NAME[rival]}`, attention: false } : { key: 'talk', label: 'предложение ждёт тебя', attention: true };
+      return last.by === me ? { key: 'talk', label: `ждём ответа ${named(rival, 'gen')}`, attention: false } : { key: 'talk', label: 'предложение ждёт тебя', attention: true };
     }
     return { key: 'talk', label: 'ищете компромисс', attention: true };
   }
@@ -319,11 +330,12 @@ export function setupTests(host: TestsHost) {
       <p class="tq">${esc(personal(d.text, me))}</p>`;
 
     const status = st?.status ?? 'pick';
-    if (status === 'pick' && (!st?.mine || pick?.id === id)) {
+    if (status === 'pick' && (!st?.mine || picks.has(id))) {
       // тайный выбор
-      if (!pick || pick.id !== id) pick = { id, option: st?.mine?.option ?? null, own: st?.mine?.own ?? '', why: st?.mine?.why ?? '' };
+      const pick = picks.get(id) ?? { id, option: st?.mine?.option ?? null, own: st?.mine?.own ?? '', why: st?.mine?.why ?? '' };
+      picks.set(id, pick);
       html += `<p class="muted small">${st?.theirPicked ? `${NAME[rival]} уже ${fem('выбрал', rival)}. Ты увидишь выбор, когда сделаешь свой.` : `${NAME[rival]} не увидит твой выбор, пока не выберет сам${rival === 'pupu' ? 'а' : ''}.`}</p>
-        <div class="options">${d.options.map((o, i) => `<button type="button" class="option ${pick!.option === i ? 'is-on' : ''}" data-opt="${i}" aria-pressed="${pick!.option === i}">${esc(personal(o, me))}</button>`).join('')}
+        <div class="options">${d.options.map((o, i) => `<button type="button" class="option ${pick.option === i ? 'is-on' : ''}" data-opt="${i}" aria-pressed="${pick.option === i}">${esc(personal(o, me))}</button>`).join('')}
         <button type="button" class="option ${pick.option === -1 ? 'is-on' : ''}" data-opt="-1" aria-pressed="${pick.option === -1}">✏️ Свой вариант</button></div>
         ${pick.option === -1 ? `<label class="field"><span>Свой вариант</span><input id="t-own" maxlength="${MAX_OWN}" autocomplete="off" value="${esc(pick.own)}" placeholder="Как бы ты поступил${me === 'pupu' ? 'а' : ''}?" /></label>` : ''}
         <label class="field"><span>Почему? <small class="muted">— необязательно, ${NAME[rival]} увидит</small></span>
@@ -334,7 +346,7 @@ export function setupTests(host: TestsHost) {
     }
     if (status === 'pick' && st?.mine) {
       html += `<div class="pair pair--one">${pickBox(d, st.mine, 'Твой выбор', me)}</div>
-        <p class="muted">Ждём ${NAME[rival]}: когда ${rival === 'pupu' ? 'она' : 'он'} выберет, вы увидите выборы друг друга.</p>
+        <p class="muted">Ждём ${named(rival, 'acc')}: когда ${rival === 'pupu' ? 'она' : 'он'} выберет, вы увидите выборы друг друга.</p>
         <button type="button" class="ghost" data-act="pick-edit">Изменить выбор</button>`;
       return html;
     }
@@ -349,9 +361,9 @@ export function setupTests(host: TestsHost) {
       const how = r.how === 'same'
         ? 'Вы сразу выбрали одно и то же'
         : r.how === 'compromise'
-          ? `${r.by === me ? 'Твоё предложение' : `Предложение ${NAME[r.by!]}`}${s.proposals.length > 1 ? ` — нашли с ${s.proposals.length}-й попытки` : ''}`
+          ? `${r.by === me ? 'Твоё предложение' : `Предложение ${named(r.by!, 'gen')}`}${s.proposals.length > 1 ? ` — нашли с ${s.proposals.length}-й попытки` : ''}`
           : r.by === me
-            ? `Ты ${agreedVerb(me)} с выбором ${NAME[rival]}`
+            ? `Ты ${agreedVerb(me)} с выбором ${named(rival, 'gen')}`
             : `${NAME[r.by!]} ${agreedVerb(r.by!)} с твоим выбором`;
       html += `<div class="agreed"><span class="muted small">Договорились</span><b>${esc(text)}</b><small class="muted">${esc(how)}</small></div>`;
       html += historyHtml(me, s, true);
@@ -363,6 +375,8 @@ export function setupTests(host: TestsHost) {
     html += `<p class="muted">Вы выбрали по-разному. Предлагайте варианты, пока оба не скажете «да».</p>`;
     html += historyHtml(me, s, false);
     const last = s.proposals.at(-1);
+    // Отвечать будем именно на то предложение, которое сейчас на экране.
+    shownAt = last && !last.reply && last.by !== me ? last.at : undefined;
     const pendingTheirs = last && !last.reply && last.by !== me;
     const pendingMine = last && !last.reply && last.by === me;
     if (pendingTheirs) {
@@ -377,7 +391,7 @@ export function setupTests(host: TestsHost) {
     html += `<label class="field"><span>${pendingMine ? 'Поправить предложение' : 'Твоё предложение'}</span>
         <textarea id="t-prop" rows="2" maxlength="${MAX_PROPOSAL}" placeholder="Как сделать, чтобы было хорошо обоим?">${esc(texts[`prop:${id}`] ?? '')}</textarea></label>
       <div class="chips">${d.ideas.map((x, i) => `<button type="button" class="pill pill--idea" data-idea="${i}">💡 ${esc(personal(x, me))}</button>`).join('')}</div>
-      <div class="row row--end"><button type="button" class="ghost" data-act="yield">Согласиться с ${NAME[rival]}</button>
+      <div class="row row--end"><button type="button" class="ghost" data-act="yield">Согласиться с ${named(rival, 'ins')}</button>
       <button type="button" class="cta cta--inline" data-act="propose" ${busy ? 'disabled' : ''}>${pendingMine ? 'Поправить' : 'Предложить'}</button></div>`;
     return html;
   }
@@ -401,11 +415,17 @@ export function setupTests(host: TestsHost) {
   }
 
   // ───────── отрисовка и события ─────────
-  function render(): void {
+  let shownKey = '';
+  /** Чем кнопка отличается от соседних — чтобы найти её же после перерисовки. */
+  const focusKey = (el: Element | null): string =>
+    el instanceof HTMLElement && body.contains(el) && /^(BUTTON|SUMMARY)$/.test(el.tagName) ? `${el.tagName}${JSON.stringify(el.dataset)}` : '';
+
+  let shownHtml = '';
+  function render(quiet = false): void {
     if (panel.hidden) return;
     const v = view();
     if (!v) {
-      body.innerHTML = `<p class="muted">Тесты — только для Пупу и Денко.</p>`;
+      body.innerHTML = `<p class="muted">Тесты — только для Ани и Денко.</p>`;
       return;
     }
     const { me, t } = v;
@@ -414,9 +434,26 @@ export function setupTests(host: TestsHost) {
     else if (screen.kind === 'q') html = questionHtml(me, t, screen.id);
     else if (screen.kind === 'results') html = resultsHtml(me, t);
     else if (screen.kind === 'dilemmas') html = dilemmasHtml(me, t);
+    else if (screen.kind === 'iq') html = iq.listHtml(me, t);
+    else if (screen.kind === 'iqr') html = iq.roundHtml(me, t, screen.id);
     else html = dilemmaHtml(me, t, screen.id);
+    // Тот же экран с новыми данными: прокрутка, раскрытые списки и фокус остаются на месте.
+    const key = JSON.stringify(screen);
+    // Опрос ничего не поменял на этом экране — не трогаем DOM: нажатие не должно пропасть из-за перерисовки.
+    if (quiet && key === shownKey && html === shownHtml) return;
+    shownHtml = html;
+    const keep = key === shownKey
+      ? { top: panel.scrollTop, open: [...body.querySelectorAll('details')].map((d) => d.open), focus: focusKey(document.activeElement) }
+      : null;
+    shownKey = key;
     body.innerHTML = html;
     body.querySelectorAll<HTMLElement>('button').forEach(pressable);
+    if (keep) {
+      body.querySelectorAll('details').forEach((d, i) => (d.open = keep.open[i] ?? false));
+      panel.scrollTop = keep.top;
+      if (keep.focus) [...body.querySelectorAll<HTMLElement>('button, summary')].find((b) => focusKey(b) === keep.focus)?.focus({ preventScroll: true });
+    }
+    host.rendered();
     stale = false;
   }
 
@@ -427,7 +464,7 @@ export function setupTests(host: TestsHost) {
       stale = true;
       return;
     }
-    render();
+    render(true);
   }
 
   function go(s: Screen): void {
@@ -439,7 +476,7 @@ export function setupTests(host: TestsHost) {
   async function run(action: Action, payload: object): Promise<boolean> {
     if (busy) return false;
     busy = true;
-    body.querySelectorAll<HTMLButtonElement>('[data-act],[data-save]').forEach((b) => (b.disabled = true));
+    body.querySelectorAll<HTMLButtonElement>('[data-act],[data-save],[data-iq-pick],[data-iq-start]').forEach((b) => (b.disabled = true));
     try {
       return await host.act(action, payload);
     } finally {
@@ -471,40 +508,41 @@ export function setupTests(host: TestsHost) {
     const id = screen.id;
     const rival = other(v.me);
     if (a === 'pick') {
-      if (!pick || pick.id !== id || pick.option === null) return;
+      const pick = picks.get(id);
+      if (!pick || pick.option === null) return;
       if (pick.option === -1 && !pick.own.trim()) return host.toast('Напиши свой вариант');
       const ok = await run('dilemma', { id, option: pick.option, own: pick.option === -1 ? pick.own : undefined, why: pick.why });
       if (ok) {
-        pick = null;
+        picks.delete(id);
         host.haptic('success');
         const st = view()?.t.dilemmas[id];
         if (st?.status === 'done') host.toast('Вы выбрали одно и то же — договорились!');
         else if (st?.status === 'talk') host.toast('Вы выбрали по-разному. Ищите компромисс!');
-        else host.toast(`Выбор спрятан. Ждём ${NAME[rival]}.`);
+        else host.toast(`Выбор спрятан. Ждём ${named(rival, 'acc')}.`);
       }
       return render();
     }
     if (a === 'pick-edit') {
       const st = v.t.dilemmas[id];
-      pick = { id, option: st?.mine?.option ?? null, own: st?.mine?.own ?? '', why: st?.mine?.why ?? '' };
+      picks.set(id, { id, option: st?.mine?.option ?? null, own: st?.mine?.own ?? '', why: st?.mine?.why ?? '' });
       return render();
     }
     if (a === 'pick-cancel') {
-      pick = null; // черновик сброшен, сохранённый выбор остаётся
+      picks.delete(id); // черновик сброшен, сохранённый выбор остаётся
       return render();
     }
     if (a === 'propose') {
       const text = (texts[`prop:${id}`] ?? '').trim();
       if (!text) return host.toast('Напиши предложение или возьми подсказку 💡');
-      if (await run('propose', { id, text })) {
+      if (await run('propose', { id, text, at: shownAt })) {
         delete texts[`prop:${id}`];
         host.haptic('success');
-        host.toast(`Предложение у ${NAME[rival]}`);
+        host.toast(`Предложение у ${named(rival, 'gen')}`);
       }
       return render();
     }
     if (a === 'accept' || a === 'decline') {
-      const ok = await run('respond', { id, ok: a === 'accept', note: a === 'decline' ? texts[`note:${id}`] ?? '' : '' });
+      const ok = await run('respond', { id, ok: a === 'accept', note: a === 'decline' ? texts[`note:${id}`] ?? '' : '', at: shownAt });
       if (ok) {
         delete texts[`note:${id}`];
         host.haptic(a === 'accept' ? 'success' : 'light');
@@ -513,13 +551,13 @@ export function setupTests(host: TestsHost) {
       return render();
     }
     if (a === 'yield') {
-      if (!(await confirmAsk(`Согласиться с выбором ${NAME[rival]}? Дилемма будет решена.`))) return;
+      if (!(await confirmAsk(`Согласиться с выбором ${named(rival, 'gen')}? Дилемма будет решена.`))) return;
       if (await run('yield', { id })) host.haptic('success');
       return render();
     }
     if (a === 'redo') {
       if (!(await confirmAsk('Обсудить заново? Нынешний итог уйдёт в историю, и вы выберете тайно ещё раз.'))) return;
-      if (await run('redo', { id })) pick = null;
+      if (await run('redo', { id })) picks.delete(id);
       return render();
     }
   }
@@ -536,12 +574,11 @@ export function setupTests(host: TestsHost) {
     const el = (e.target as HTMLElement).closest<HTMLElement>('button');
     if (!el || busy) return;
     const d = el.dataset;
-    if (d.screen) return go({ kind: d.screen as 'home' | 'results' | 'dilemmas' });
+    if (d.screen) return go({ kind: d.screen as 'home' | 'results' | 'dilemmas' | 'iq' });
+    if (d.iq) return go({ kind: 'iqr', id: d.iq });
+    if (screen.kind === 'iqr' && iq.click(screen.id, d)) return;
     if (d.go) return go({ kind: 'q', id: d.go });
-    if (d.d) {
-      pick = null;
-      return go({ kind: 'd', id: d.d });
-    }
+    if (d.d) return go({ kind: 'd', id: d.d });
     if (screen.kind === 'q' && draft && (d.v !== undefined || d.g !== undefined)) {
       const q = QBY.get(draft.id)!;
       if (d.v !== undefined) draft.value = tap(q, draft.value, d.v);
@@ -551,6 +588,7 @@ export function setupTests(host: TestsHost) {
     }
     if (d.save !== undefined) return void save();
     if (screen.kind === 'd') {
+      const pick = picks.get(screen.id);
       if (d.opt !== undefined && pick) {
         pick.option = Number(d.opt);
         render();
@@ -574,6 +612,7 @@ export function setupTests(host: TestsHost) {
     const t = e.target as HTMLInputElement;
     if (screen.kind !== 'd') return;
     const id = screen.id;
+    const pick = picks.get(id);
     if (t.id === 't-own' && pick) pick.own = t.value;
     if (t.id === 't-why' && pick) pick.why = t.value;
     if (t.id === 't-prop') texts[`prop:${id}`] = t.value;
@@ -585,6 +624,10 @@ export function setupTests(host: TestsHost) {
       if (stale && !(a && body.contains(a) && /^(INPUT|TEXTAREA)$/.test(a.tagName))) render();
     }, 150);
   });
+
+  setInterval(() => {
+    if (!panel.hidden && screen.kind === 'iqr' && !busy) iq.tick(screen.id);
+  }, 100);
 
   return {
     open(): void {
@@ -599,11 +642,11 @@ export function setupTests(host: TestsHost) {
       panel.hidden = true;
     },
     refresh,
-    /** Сколько дилемм ждут моего хода — число на кнопке «Тесты». */
+    /** Сколько дилемм и раундов ждут моего хода — число на кнопке «Тесты». */
     badge(): number {
       const v = view();
       if (!v) return 0;
-      return DS.filter((d) => dilemmaState(v.me, v.t.dilemmas[d.id]).attention).length;
+      return DS.filter((d) => dilemmaState(v.me, v.t.dilemmas[d.id]).attention).length + iq.waiting(v.t);
     },
   };
 }

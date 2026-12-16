@@ -37,7 +37,7 @@ test('вопросы и дилеммы: id подряд, известные ст
   const all = [...COMPAT.flatMap((q) => [q.text, q.lo, q.hi, ...(q.options ?? [])]), ...DILEMMAS.flatMap((d) => [d.text, ...d.options, ...d.ideas])].filter(Boolean);
   for (const reader of ['pupu', 'denko']) for (const t of all) assert.doesNotMatch(personal(t, reader), /[@{}[\]|]/, t);
   assert.equal(personal('@ обнял[а] тебя, ты рад{а}', 'pupu'), 'Денко обнял тебя, ты рада');
-  assert.equal(personal('@ обнял[а] тебя, ты рад{а}', 'denko'), 'Пупу обняла тебя, ты рад');
+  assert.equal(personal('@ обнял[а] тебя, ты рад{а}', 'denko'), 'Аня обняла тебя, ты рад');
 });
 
 test('сходство: одинаковые ответы — 1, противоположные — 0, частичное между', () => {
@@ -75,14 +75,14 @@ test('«Мы»: ответ второго виден только после с�
   assert.deepEqual(d.theirs, {});
   assert.deepEqual(d.theirGuess, {});
   assert.equal(d.theirCount, 1);
-  // пока Денко не ответил, Пупу может передумать
+  // пока Денко не ответил, Аня может передумать
   assert.equal(code(() => compatAnswer(w, 'pupu', { id: q.id, value: 0, guess: 2 }, T0)), 'ok');
   // без догадки о втором вопрос с угадыванием не принимается
   assert.equal(code(() => compatAnswer(w, 'denko', { id: q.id, value: 3 }, T0)), 'need_guess');
   compatAnswer(w, 'denko', { id: q.id, value: 3, guess: 0 }, T0);
   d = viewFor(w, 'denko', T0).tests.compat;
   assert.deepEqual(d.theirs, { [q.id]: 0 });
-  assert.deepEqual(d.theirGuess, { [q.id]: 2 }); // что Пупу думала о Денко
+  assert.deepEqual(d.theirGuess, { [q.id]: 2 }); // что Аня думала о Денко
   assert.equal(code(() => compatAnswer(w, 'pupu', { id: q.id, value: 3, guess: 3 }, T0)), 'answer_locked');
   assert.equal(code(() => compatAnswer(w, 'pupu', { id: 'c999', value: 1 }, T0)), 'bad_question');
   assert.equal(code(() => compatAnswer(w, 'pupu', { id: 'constructor', value: 1 }, T0)), 'bad_question');
@@ -96,7 +96,7 @@ test('«Мы»: прошли оба — в журнале запись без о
     compatAnswer(w, 'pupu', { id: q.id, value: sample(q, 0), guess: q.guess ? sample(q, 1) : undefined }, T0);
     compatAnswer(w, 'denko', { id: q.id, value: sample(q, 1), guess: q.guess ? sample(q, 0) : undefined }, T0 + 1);
   }
-  assert.deepEqual(w.news.map((n) => n.text), ['Пупу прошла тест «Мы». Очередь Денко', 'Денко прошёл тест «Мы» — результаты открыты обоим']);
+  assert.deepEqual(w.news.map((n) => n.text), ['Аня прошла тест «Мы». Очередь Денко', 'Денко прошёл тест «Мы» — результаты открыты обоим']);
   const r = compatResults(viewFor(w, 'pupu', T0).tests.compat);
   assert.equal(r.count, COMPAT.length);
   assert.ok(r.overall > 0 && r.overall < 1);
@@ -128,7 +128,7 @@ test('дилемма: выбор тайный, одинаковый — сраз
   assert.equal(viewFor(w, 'denko', T0).tests.dilemmas.d6.theirs.why, 'вдвоём');
   assert.equal(code(() => dilemmaPick(w, 'pupu', { id: 'd6', option: 0 }, T0)), 'picked');
   // в журнале — только название дилеммы, без выбора
-  assert.equal(w.news.at(-1).text, '«Новый год»: Пупу и Денко сразу выбрали одно и то же');
+  assert.equal(w.news.at(-1).text, '«Новый год»: Аня и Денко сразу выбрали одно и то же');
 });
 
 test('дилемма: разные выборы — ищут компромисс, пока оба не скажут «да»', () => {
@@ -169,7 +169,7 @@ test('дилемма: можно согласиться с выбором вто
   dilemmaPick(w, 'denko', { id: 'd2', option: 3 }, T0);
   dilemmaYield(w, 'pupu', { id: 'd2' }, T0);
   assert.deepEqual(w.tests.dilemmas.d2.result, { how: 'yield', by: 'pupu', option: 3, own: '', at: T0 });
-  assert.equal(w.news.at(-1).text, '«Работа мечты»: Пупу согласилась с выбором Денко');
+  assert.equal(w.news.at(-1).text, '«Работа мечты»: Аня согласилась с выбором Денко');
 });
 
 test('тесты переживают сохранение; мусор в файле отбрасывается', () => {
@@ -187,4 +187,32 @@ test('тесты переживают сохранение; мусор в фай
   assert.equal(back.dilemmas.nope, undefined);
   assert.equal(back.dilemmas.d4.status, 'pick');
   assert.deepEqual(reviveWorld({ sectors: [], tests: 'плохо' }).tests.dilemmas, {});
+});
+
+test('имя второго стоит в нужном падеже, разметка не попадает на экран', () => {
+  for (const reader of ['pupu', 'denko']) {
+    for (const q of COMPAT) for (const t of [q.text, q.lo, q.hi, ...(q.options ?? [])]) if (t) assert.ok(!/[@<>{}[\]]/.test(personal(t, reader)), t);
+    for (const d of DILEMMAS) for (const t of [d.text, ...d.options, ...d.ideas]) assert.ok(!/[@<>{}[\]]/.test(personal(t, reader)), t);
+  }
+  assert.equal(personal('вдвоём с @<ins>, от @<gen>', 'denko'), 'вдвоём с Аней, от Ани');
+  assert.equal(personal('вдвоём с @<ins>', 'pupu'), 'вдвоём с Денко');
+});
+
+test('дилемма: отвечают на то предложение, которое было на экране', () => {
+  const w = createWorld();
+  dilemmaPick(w, 'pupu', { id: 'd1', option: 0 }, T0);
+  dilemmaPick(w, 'denko', { id: 'd1', option: 1 }, T0);
+  dilemmaPropose(w, 'pupu', { id: 'd1', text: 'Первое' }, T0 + 1);
+  dilemmaPropose(w, 'pupu', { id: 'd1', text: 'Совсем другое' }, T0 + 2);
+  assert.equal(code(() => dilemmaRespond(w, 'denko', { id: 'd1', ok: true, at: T0 + 1 }, T0 + 3)), 'proposal_changed');
+  assert.equal(code(() => dilemmaPropose(w, 'denko', { id: 'd1', text: 'Встречное', at: T0 + 1 }, T0 + 3)), 'proposal_changed');
+  assert.equal(w.tests.dilemmas.d1.status, 'talk');
+  dilemmaRespond(w, 'denko', { id: 'd1', ok: true, at: T0 + 2 }, T0 + 4);
+  assert.equal(w.tests.dilemmas.d1.result.text, 'Совсем другое');
+});
+
+test('в ответе с именем второго стоит имя того, о ком писал отвечавший', () => {
+  const q = { type: 'choice', options: ['Вечер с @<ins>'] };
+  assert.equal(valueLabel(q, 0, 'denko'), 'Вечер с Аней');
+  assert.equal(valueLabel(q, 0, 'pupu'), 'Вечер с Денко');
 });
