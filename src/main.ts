@@ -1,11 +1,13 @@
 import './style.css';
 import { flatPlanet, type PlanetApi } from './planet/fallback';
-import { PlanetView, styleCode, type CellPaint, type MemoryPin } from './planet/planet';
+import { stages, stageOf } from './planet/cities';
+import { PlanetView, styleCode, type CellPaint } from './planet/planet';
 import { saveChoice, type QualityName } from './planet/quality';
 import { fetchWorld, act, whenExpired, ApiError, insideTelegram, devAs, setDevAs, type Action, type Player, type WorldView, type SectorView, type Memory } from './api';
 import { hourIn, skyAt, TIMEZONES } from './daynight';
 import { setupHearts, heartsVisible, heartsRefresh } from './hearts';
-import { setupLive, onLive } from './live';
+import { sameForms } from '../shared/forms.mjs';
+import { setupLive, onLive, serverNow } from './live';
 import * as fx from './fx';
 import { setupTests } from './tests';
 import { ACTIVE_BANK, BANK, THEMES, genderize } from '../shared/questions.mjs';
@@ -133,12 +135,12 @@ function updateSky(): void {
 
 // ───────── мир ─────────
 const timeLeft = (until: number) => {
-  const total = Math.ceil(Math.max(0, until - Date.now()) / 60_000);
+  const total = Math.ceil(Math.max(0, until - serverNow()) / 60_000);
   const h = Math.floor(total / 60);
   const m = total % 60;
   return h ? `${h} ч ${m} мин` : `${m} мин`;
 };
-const isLocked = (s: SectorView) => s.lockedUntil > Date.now();
+const isLocked = (s: SectorView) => s.lockedUntil > serverNow();
 
 function memoriesOf(w: WorldView): Memory[] {
   return w.sectors.flatMap((s) => s.memories.filter((m): m is Memory => 'question' in m));
@@ -178,8 +180,7 @@ function applyWorld(w: WorldView): void {
   world = w;
   paintSectors(w);
   planet.select(selected);
-  const pins: MemoryPin[] = w.sectors.flatMap((s) => s.memories.map((m) => ({ id: m.id, sector: s.id, theme: m.theme, color: 'about' in m ? w.players[m.about].color : undefined })));
-  planet.setMemories(pins);
+  planet.setCities(w.sectors.map((s) => s.cityLevel));
   if (w.me) fx.tint(w.players[w.me].color);
   renderScore();
   if (selected >= 0 && !$('sheet').hidden && !busy) refreshSheetSafely();
@@ -249,6 +250,7 @@ function openSector(id: number): void {
     draftSector = id;
   }
   $('sheet').hidden = false;
+  $('sheet').scrollTop = 0;
   renderSheet();
   centerOn(id);
   haptic('light');
@@ -301,7 +303,7 @@ function questionText(text: string, about: Player | null): string {
 
 function themeChip(theme: string): string {
   const t = THEMES[theme as keyof typeof THEMES] ?? THEMES.misc;
-  return `<span class="theme">${t.emoji} ${t.label} · ${t.building}</span>`;
+  return `<span class="theme">${t.emoji} ${t.label}</span>`;
 }
 
 function pickBank(): void {
@@ -334,7 +336,7 @@ function questionPicker(me: Player): string {
   return `<div class="qcard">
       <label class="field"><span>Свой вопрос о себе</span>
         <textarea id="custom-q" rows="2" maxlength="140" placeholder="Например: какое слово я говорю чаще всего?">${esc(d.text)}</textarea></label>
-      <p class="muted small">Тема решает, какое воспоминание вырастет:</p>
+      <p class="muted small">Тема для поиска в альбоме</p>
       <div class="chips">${chips}</div>
       <button type="button" class="ghost" data-act="bank">↩ Вопрос из банка</button>
     </div>`;
@@ -360,8 +362,8 @@ function howGuessed(m: Memory): string {
 function memoriesList(s: SectorView): string {
   const list = s.memories.filter((m): m is Memory => 'question' in m);
   if (!list.length) return '';
-  return `<h4 class="sheet__sub">Воспоминания здесь</h4><ul class="mini-album">${list
-    .map((m) => `<li><button type="button" data-memory="${m.id}">${THEMES[m.theme as keyof typeof THEMES]?.emoji ?? '🪐'} ${esc(questionText(m.question, m.about))} — <b>${esc(m.answer)}</b>${m.tries ? ` <small class="muted">· ${esc(fromTry(m.tries))}</small>` : ''}</button></li>`)
+  return `<h4 class="sheet__sub">Воспоминания здесь</h4><ul class="mini-album">${list.reverse()
+    .map((m) => `<li><button type="button" data-memory="${esc(m.id)}">${THEMES[m.theme as keyof typeof THEMES]?.emoji ?? '🪐'} ${esc(questionText(m.question, m.about))} — <b>${esc(m.answer)}</b>${m.tries ? ` <small class="muted">· ${esc(fromTry(m.tries))}</small>` : ''}</button></li>`)
     .join('')}</ul>`;
 }
 
@@ -379,6 +381,11 @@ function renderSheet(): void {
       <span>Сектор №${s.id + 1}</span>
       <button type="button" class="nav-arrow" data-nav="1" aria-label="Сектор №${((s.id + 1) % SECTORS) + 1}">›</button></span> ${ownerTag}</h3>`;
 
+  if (s.cityLevel) {
+    const stage = stageOf(s.cityLevel);
+    html += `<div class="city-info"><strong>${stages[stage]}</strong>Уровень ${s.cityLevel}
+      <span aria-hidden="true">${stages.map((_, i) => `<i class="${i <= stage ? 'lit' : ''}"></i>`).join('')}</span></div>`;
+  }
   if (!me) {
     html += `<p class="muted">Это планета для двоих. Можно крутить и смотреть, а играть могут только Аня и Денко.</p>`;
     body.innerHTML = html;
@@ -409,6 +416,7 @@ function renderSheet(): void {
       html += questionPicker(me) + answerField('Твой ответ о себе');
       html += `<button type="button" class="cta" data-act="answer">Спрятать факт</button>`;
     } else {
+      const variants = variantCount(s.myAnswer);
       if (s.q && editing === s.id) {
         html += `<div class="qcard">${themeChip(s.q.theme)}<p class="qcard__text">${esc(questionText(s.q.text, me))}</p>
           ${answerField('Новый ответ', 'answer', s.myAnswer ?? '')}
@@ -417,7 +425,7 @@ function renderSheet(): void {
           <button type="button" class="cta cta--inline" data-act="edit">Сохранить</button></div></div>`;
       } else if (s.q) {
         html += `<div class="qcard">${themeChip(s.q.theme)}<p class="qcard__text">${esc(questionText(s.q.text, me))}</p>
-          <div class="my-answer"><span>Твой ответ: <b>${esc(s.myAnswer)}</b>${variantCount(s.myAnswer) > 1 ? ` <small class="muted">· засчитается любой из ${variantCount(s.myAnswer)} ${plural(variantCount(s.myAnswer), 'варианта', 'вариантов', 'вариантов')}</small>` : ''}</span>
+          <div class="my-answer"><span>Твой ответ: <b>${esc(s.myAnswer)}</b>${variants > 1 ? ` <small class="muted">· засчитается любой из ${variants} ${plural(variants, 'варианта', 'вариантов', 'вариантов')}</small>` : ''}</span>
           <button type="button" class="ghost ghost--sm" data-act="edit-open" aria-label="Изменить свой ответ">✏️ Изменить</button></div></div>`;
       }
       html += isLocked(s) ? `<p class="lock">🛡 Под защитой ещё ${timeLeft(s.lockedUntil)}</p>` : `<p class="muted">Защита кончилась: ${NAME[rival]} может пробовать угадать.</p>`;
@@ -603,7 +611,7 @@ function refreshSheetSafely(): void {
   renderSheet();
   for (const [id, v] of keep) {
     const el = document.getElementById(id) as HTMLInputElement | null;
-    if (el && v) el.value = v;
+    if (el && v !== undefined) el.value = v;
   }
 }
 
@@ -631,14 +639,15 @@ function openMemory(id: string): void {
   $('sheet').hidden = false;
   $('sheet-body').innerHTML = `<div class="memory">
       <div class="memory__icon" aria-hidden="true">${t.emoji}</div>
-      <p class="muted small">${t.building} · сектор №${m.sector + 1}</p>
+      <p class="muted small">${t.label} · сектор №${m.sector + 1}</p>
       <p class="memory__q">${esc(questionText(m.question, m.about))}</p>
       <p class="memory__a">${answerWithMatch(m)}</p>
       <p class="muted small">Факт ${about(m.about)} · ${fem('угадал', m.guessedBy)} ${NAME[m.guessedBy]} · ${date}</p>
       ${memoryDetails(m)}
       <button type="button" class="ghost" data-act="back">← К сектору</button>
     </div>`;
-  $('sheet-body').querySelector('[data-act="back"]')?.addEventListener('click', () => renderSheet(), { once: true });
+  $('sheet').scrollTop = 0;
+  $('sheet-body').querySelector('[data-act="back"]')?.addEventListener('click', () => openSector(m.sector), { once: true });
   setTab('world');
   centerOn(m.sector);
 }
@@ -664,7 +673,7 @@ function memoryDetails(m: Memory): string {
   const rows: string[] = [`<li><span>Угадано</span><b>${esc(fromTry(m.tries))}${m.tries > (world?.limits.attempts ?? 3) ? ', после паузы' : ''}</b></li>`];
   if (m.variants && m.variants > 1) rows.push(`<li><span>Вариантов в ответе</span><b>${m.variants}${m.matched ? ` · подошёл «${esc(m.matched)}»` : ''}</b></li>`);
   if (m.guess && m.matched && m.guess.trim().toLowerCase() !== m.matched.trim().toLowerCase()) {
-    rows.push(`<li><span>Написано</span><b>«${esc(m.guess)}»${normalizeLoose(m.guess) === normalizeLoose(m.matched) ? '' : ' — опечатку простили'}</b></li>`);
+    rows.push(`<li><span>Написано</span><b>«${esc(m.guess)}»${normalizeLoose(m.guess) === normalizeLoose(m.matched) ? '' : sameForms(normalizeLoose(m.guess), normalizeLoose(m.matched)) ? ' — другая форма слова' : ' — опечатку простили'}</b></li>`);
   }
   rows.push(`<li><span>Мимо</span><b>${m.wrong?.length ? tags(m.wrong) : 'ни одного промаха ✨'}</b></li>`);
   return `<ul class="memory__how">${rows.join('')}</ul>`;
@@ -681,29 +690,45 @@ const plural = (n: number, one: string, few: string, many: string) => {
   return d === 1 && dd !== 11 ? one : d >= 2 && d <= 4 && (dd < 12 || dd > 14) ? few : many;
 };
 
+const albumDate = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short', year: 'numeric' });
+const searchText = (text: string) => text.toLowerCase().replace(/ё/g, 'е').trim();
+let albumMarkup = '';
+
 function renderAlbum(): void {
   if (!world) return;
-  const list = memoriesOf(world)
-    .filter((m) => albumFilter === 'all' || m.about === albumFilter)
-    .sort((a, b) => b.at - a.at);
   const el = $('album');
-  if (!world.me) {
-    el.innerHTML = `<li class="empty">Альбом видят только Аня и Денко.</li>`;
-    return;
-  }
-  el.innerHTML = list.length
-    ? list
-        .map((m) => {
-          const t = THEMES[m.theme as keyof typeof THEMES] ?? THEMES.misc;
-          return `<li><button type="button" class="album__item" data-memory="${m.id}">
-            <span class="album__icon" aria-hidden="true">${t.emoji}</span>
-            <span><span class="album__q">${esc(questionText(m.question, m.about))}</span>
-            <b class="album__a">${answerWithMatch(m)}</b>
-            <span class="muted small">${about(m.about)} · ${new Date(m.at).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' })}${m.tries ? ` · ${esc(fromTry(m.tries))}${m.wrong?.length ? `, мимо: ${esc(m.wrong.join(', '))}` : ''}` : ''}</span></span>
-          </button></li>`;
-        })
-        .join('')
-    : `<li class="empty">Пока пусто. Угаданный факт превращается в постройку на планете — и попадает сюда.</li>`;
+  const q = searchText(($('album-search') as HTMLInputElement).value);
+  const theme = ($('album-theme') as HTMLSelectElement).value;
+  const number = /^[№#]?\s*\d+$/.test(q) ? parseSectorQuery(q) : null;
+  const all = memoriesOf(world);
+  const list = all.filter((m) => {
+    if (albumFilter !== 'all' && m.about !== albumFilter) return false;
+    if (theme && m.theme !== theme) return false;
+    if (!q || m.sector === number) return true;
+    return searchText(questionText(m.question, m.about) + ' ' + m.answer).includes(q);
+  }).sort((a, b) => b.at - a.at);
+  $('album-count').textContent = !world.me ? '' : list.length === all.length ? String(all.length) : `${list.length} из ${all.length}`;
+  const empty = !world.me ? 'Альбом видят только Аня и Денко.' : all.length
+    ? 'Ничего не нашлось. Попробуй другую тему или запрос.'
+    : 'Угадай первый факт в секторе, и он появится здесь.';
+  const markup = list.map((m) => {
+    const t = THEMES[m.theme as keyof typeof THEMES] ?? THEMES.misc;
+    return `<li><details data-id="${esc(m.id)}" class="fact fact--${m.about}">
+      <summary>
+        <span class="fact-meta"><span>${t.emoji} ${t.label}</span>${about(m.about)} · №${m.sector + 1}</span>
+        <span class="album__q">${esc(questionText(m.question, m.about))}</span>
+        <b class="album__a">${answerWithMatch(m)}</b>
+        <span class="fact-foot">${Number.isFinite(new Date(m.at).getTime()) ? albumDate.format(m.at) : 'Без даты'}<span>Подробнее</span></span>
+      </summary>
+      ${memoryDetails(m)}
+      <button type="button" class="ghost" data-sector="${m.sector}">К сектору №${m.sector + 1} →</button>
+    </details></li>`;
+  }).join('') || `<li class="empty">${empty}</li>`;
+  if (markup === albumMarkup) return;
+  albumMarkup = markup;
+  const opened = new Set(Array.from(el.querySelectorAll('details[open]'), (d) => d.getAttribute('data-id')));
+  el.innerHTML = markup;
+  for (const d of el.querySelectorAll('details')) d.open = opened.has(d.dataset.id!);
 }
 
 /** Номер сектора из строки поиска: «12», «№12», « 12 » → 11; пусто — null; не сектор — NaN. */
@@ -1074,12 +1099,24 @@ function setupChrome(): void {
     const b = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-f]');
     if (!b) return;
     albumFilter = b.dataset.f as typeof albumFilter;
-    $('album-filter').querySelectorAll('.pill').forEach((x) => x.classList.toggle('is-on', x === b));
+    $('album-filter').querySelectorAll('.pill').forEach((x) => {
+      x.classList.toggle('is-on', x === b);
+      x.setAttribute('aria-pressed', String(x === b));
+    });
+    $('album').scrollTop = 0;
     renderAlbum();
   });
+  const theme = $('album-theme') as HTMLSelectElement;
+  for (const [key, t] of Object.entries(THEMES)) theme.add(new Option(t.emoji + ' ' + t.label, key));
+  const filterAlbum = () => {
+    $('album').scrollTop = 0;
+    renderAlbum();
+  };
+  theme.addEventListener('change', filterAlbum);
+  $('album-search').addEventListener('input', filterAlbum);
   $('album').addEventListener('click', (e) => {
-    const b = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-memory]');
-    if (b) openMemory(b.dataset.memory!);
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-sector]');
+    if (b) goToSector(Number(b.dataset.sector));
   });
   for (const [id, k] of [['zoom-in', 0.82], ['zoom-out', 1.22]] as const) {
     fx.pressable($(id));
@@ -1103,9 +1140,7 @@ function setupChrome(): void {
     $('hint').hidden = true;
     openSector(id);
   };
-  planet.onPickMemory = (id) => {
-    if (screenMode === 'planet') openMemory(id);
-  };
+
 }
 
 // Телефон вернул WebGL свёрнутому приложению: планету надо пересобрать перезапуском страницы. Но если человек

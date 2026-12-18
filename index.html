@@ -51,11 +51,15 @@
 
     <!-- Вкладка «Альбом» -->
     <section class="panel glass" id="panel-album" hidden>
-      <h2 class="panel__title">Альбом воспоминаний</h2>
+      <h2 class="panel__title">Воспоминания <small id="album-count" aria-live="polite"></small></h2>
+      <div class="album-tools">
+        <input type="search" id="album-search" autocomplete="off" placeholder="Вопрос, ответ или № сектора" aria-label="Поиск по воспоминаниям">
+        <select id="album-theme" aria-label="Тема"><option value="">Все темы</option></select>
+      </div>
       <div class="filters" id="album-filter" role="group" aria-label="Чьи воспоминания">
-        <button type="button" class="pill is-on" data-f="all">Все</button>
-        <button type="button" class="pill" data-f="pupu">Об Ане</button>
-        <button type="button" class="pill" data-f="denko">О Денко</button>
+        <button type="button" class="pill is-on" data-f="all" aria-pressed="true">Все</button>
+        <button type="button" class="pill" data-f="pupu" aria-pressed="false">Об Ане</button>
+        <button type="button" class="pill" data-f="denko" aria-pressed="false">О Денко</button>
       </div>
       <ul class="album" id="album"></ul>
     </section>

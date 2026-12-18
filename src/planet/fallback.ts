@@ -5,8 +5,8 @@ import type { PlanetView } from './planet';
 
 export type PlanetApi = Pick<
   PlanetView,
-  | 'setSky' | 'setMode' | 'setAutoRotate' | 'autoRotate' | 'paintCells' | 'select' | 'setMemories' | 'screenOf' | 'flyTo' | 'flying'
-  | 'focused' | 'posterFrame' | 'zoomBy' | 'pause' | 'onPickCell' | 'onPickMemory' | 'onRestored'
+  | 'setSky' | 'setMode' | 'setAutoRotate' | 'autoRotate' | 'paintCells' | 'select' | 'setCities' | 'screenOf' | 'flyTo' | 'flying'
+  | 'focused' | 'posterFrame' | 'zoomBy' | 'pause' | 'onPickCell' | 'onRestored'
 > & { readonly cells: { readonly length: number }; readonly quality: { readonly name: PlanetView['quality']['name'] } };
 
 export function flatPlanet(host: HTMLElement): PlanetApi {
@@ -23,14 +23,13 @@ export function flatPlanet(host: HTMLElement): PlanetApi {
     flying: false,
     focused: -1,
     onPickCell: () => {},
-    onPickMemory: () => {},
     onRestored: () => {},
     setSky: () => {},
     setMode: () => {},
     setAutoRotate: () => {},
     paintCells: () => {},
     select: () => {},
-    setMemories: () => {},
+    setCities: () => {},
     screenOf: () => null,
     flyTo: () => {},
     posterFrame: () => {},

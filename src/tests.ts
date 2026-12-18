@@ -136,7 +136,7 @@ export function setupTests(host: TestsHost) {
         <div class="bars">${bar('Договорились', agreed / DS.length, `${agreed} из ${DS.length}`)}</div>
         <div class="row"><button type="button" class="cta cta--inline" data-screen="dilemmas">Открыть${waiting ? ` · ждут тебя: ${waiting}` : ''}</button></div>
       </div>
-      ${whoCardHtml(me, t.who)}`;
+      ${whoCardHtml(t.who)}`;
   }
 
   function bar(label: string, x: number, note: string, color = ''): string {
@@ -438,7 +438,7 @@ export function setupTests(host: TestsHost) {
   /** Ждёт ли игра меня: второй выбрал, а я нет, или открылся результат, который я ещё не видел. */
   const whoAttention = (w: WhoView) => Boolean((w.cur && w.cur.theirs && !w.cur.mine) || (w.last && w.last.n > w.seen));
 
-  function whoCardHtml(me: Player, w: WhoView): string {
+  function whoCardHtml(w: WhoView): string {
     const s = stats(w.log);
     const started = w.asked > 0 || w.log.length > 0;
     const hot = whoAttention(w);

@@ -2,13 +2,13 @@
 //   bake.ts        — процедурный мир в кубических картах (рельеф, влажность, температура, реки, облака, небо);
 //   terrain.ts     — поверхность: LOD-квадродерево патчей поверх 122 секторов, PBR-шейдер суши и воды;
 //   clouds.ts      — слои облаков и очаги погоды; atmosphere.ts — рассеяние света; space.ts — космос;
-//   life.ts        — растения, камни, животные, птицы, деревни, монолиты, осадки; buildings.ts — постройки-воспоминания.
+//   life.ts        — растения, камни, животные, птицы, деревни, монолиты, осадки; cities.ts — города.
 //   quality.ts     — два вида планеты («Высокий» и «Низкий») и адаптивное разрешение.
 // Свет «привязан» к камере: как ни крути планету, день — это освещённая сторона перед глазами.
 // Публичный интерфейс прежний: main.ts о новой графике ничего не знает.
 import * as THREE from 'three';
 import { buildGrid, type Cell } from './grid';
-import { makeBuilding, setNight } from './buildings';
+import { Cities } from './cities';
 import { GlobeControls } from './controls';
 import { WorldBake, type CpuWorld } from './bake';
 import { Terrain, AMP } from './terrain';
@@ -24,29 +24,18 @@ export interface CellPaint {
   locked: boolean;
   awaiting: boolean;
 }
-export interface MemoryPin {
-  id: string;
-  sector: number;
-  theme: string;
-  color?: string; // цвет того, о ком воспоминание; гость его не знает
-}
-
 const STYLE_CODE: Record<string, number> = { glow: 0, crystal: 1, stripes: 2, dots: 3 };
 export const styleCode = (s: string) => STYLE_CODE[s] ?? 0;
 
 const DIST_START = 3.6; // планета чуть больше экрана телефона
 const DIST_MIN = 1.03; // почти у самой земли (камера ещё и не опускается ниже гор)
 const DIST_MAX = 7.5; // целиком видна даже на узком телефоне
-const BUILDING_SCALE = 0.05;
 const SUNSET = new THREE.Color(1, 0.58, 0.36);
-const SUN_GOLD = new THREE.Color('#ffc08a');
-const SUN_WHITE = new THREE.Color('#fff4e6');
 
 export class PlanetView {
   readonly cells: Cell[];
   readonly quality: Quality;
   onPickCell: (id: number) => void = () => {};
-  onPickMemory: (id: string) => void = () => {};
   /** Сектор, к которому камера повёрнута по выбору (-1 — человек с тех пор крутил планету сам). */
   focused = -1;
 
@@ -65,12 +54,9 @@ export class PlanetView {
   private weather: Weather;
   private life: Life | null = null;
   private governor: FrameGovernor;
-  private sun = new THREE.DirectionalLight('#fff4e6', 2);
-  private hemi = new THREE.HemisphereLight('#cfd8ff', '#3a2a6a', 0.6);
-  private buildings = new THREE.Group();
-  private ticks: ((t: number) => void)[] = [];
-  private memoryKey = '';
-  private pins: MemoryPin[] = [];
+  private cities: Cities;
+  private levels: number[] = [];
+
   private selected = -1;
   private last = performance.now();
   private elapsed = 0;
@@ -132,13 +118,14 @@ export class PlanetView {
     };
     this.u.uCloud.value = this.bake.cloud.texture;
 
+    this.cities = new Cities(this.u, this.cells.length);
     this.terrain = new Terrain(this.cells, q, this.u);
     this.clouds = makeCloudLayers(this.u, q);
     this.atmo = makeAtmosphere(this.u, q.atmoSteps);
     this.space = new Space(this.bake.sky.texture, q.stars, q.animated);
     this.weather = new Weather(this.u, q.animated);
     for (const o of [this.terrain.mesh, this.clouds, this.atmo]) o.visible = false;
-    this.scene.add(this.space.group, this.terrain.mesh, this.clouds, this.atmo, this.sun, this.hemi, this.buildings);
+    this.scene.add(this.space.group, this.terrain.mesh, this.clouds, this.atmo, this.cities);
 
     this.bake.onReady = (what) => {
       if (what === 'data') {
@@ -182,9 +169,7 @@ export class PlanetView {
     this.life = new Life(cpu, this.u, this.quality);
     this.scene.add(this.life.group);
     this.life.sites.forEach((s, i) => (this.u.uSites.value[i] as THREE.Vector4).set(s.dir.x, s.dir.y, s.dir.z, Math.cos(s.size * 1.6)));
-    // постройки-воспоминания встают на рельеф
-    this.memoryKey = '';
-    this.setMemories(this.pins);
+    this.placeCities();
     this.precompile();
   }
 
@@ -271,39 +256,14 @@ export class PlanetView {
     return 1 + AMP * Math.max(0, this.cpu?.height(d) ?? 0);
   }
 
-  setMemories(pins: MemoryPin[]): void {
-    this.pins = pins;
-    const key = pins.map((p) => p.id + p.theme + p.color).join(',');
-    if (key === this.memoryKey) return;
-    this.memoryKey = key;
-    this.buildings.clear(); // геометрия построек общая (шаблоны в buildings.ts) — её не выбрасываем
-    this.ticks = [];
-    const bySector = new Map<number, MemoryPin[]>();
-    for (const p of pins) bySector.set(p.sector, [...(bySector.get(p.sector) ?? []), p]);
-    for (const [sector, list] of bySector) {
-      const cell = this.cells[sector];
-      if (!cell) continue;
-      const n = cell.center;
-      const up = Math.abs(n.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
-      const u = new THREE.Vector3().crossVectors(up, n).normalize();
-      const v = new THREE.Vector3().crossVectors(n, u);
-      list.forEach((pin, i) => {
-        const { group, tick } = makeBuilding(pin.theme, pin.color);
-        const ring = list.length === 1 ? 0 : 0.06;
-        const a = (i / list.length) * Math.PI * 2 + sector;
-        const pos = n.clone().addScaledVector(u, Math.cos(a) * ring).addScaledVector(v, Math.sin(a) * ring).normalize();
-        group.position.copy(pos).multiplyScalar(this.surfaceR(pos) - 0.001);
-        // фасад — к югу, откуда обычно смотрит камера; лёгкий поворот, чтобы соседи не стояли строем
-        const east = new THREE.Vector3().crossVectors(up, pos).normalize();
-        group.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(east, pos, new THREE.Vector3().crossVectors(east, pos)));
-        group.rotateY(Math.sin(a * 2.7) * 0.5);
-        group.scale.setScalar(BUILDING_SCALE * (list.length > 3 ? 0.8 : 1));
-        group.userData.memoryId = pin.id;
-        group.traverse((o) => (o.userData.memoryId = pin.id));
-        this.buildings.add(group);
-        if (tick) this.ticks.push(tick);
-      });
-    }
+  setCities(levels: number[]): void {
+    if (levels.length === this.levels.length && levels.every((v, i) => v === this.levels[i])) return;
+    this.levels = levels;
+    if (this.cpu) this.placeCities();
+  }
+
+  private placeCities(): void {
+    if (this.cpu) this.cities.update(this.levels, this.cells.map((c) => c.center), this.cpu);
   }
 
   /** Положение центра сектора на странице — для эффектов поверх. null, если сектор за горизонтом. */
@@ -437,7 +397,6 @@ export class PlanetView {
 
   private setupPicking(): void {
     const el = this.renderer.domElement;
-    const ray = new THREE.Raycaster();
     let down: { x: number; y: number; t: number } | null = null;
     el.addEventListener('pointerdown', (e) => (down = { x: e.clientX, y: e.clientY, t: performance.now() }));
     el.addEventListener('pointerup', (e) => {
@@ -448,9 +407,6 @@ export class PlanetView {
       if (moved > 8 || !quick || !this.dataReady) return; // это было вращение, а не касание
       const r = el.getBoundingClientRect();
       const ndc = new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
-      ray.setFromCamera(ndc, this.camera);
-      const hitB = ray.intersectObject(this.buildings, true)[0];
-      if (hitB?.object.userData.memoryId) return this.onPickMemory(hitB.object.userData.memoryId);
       const hit = this.rayHit(ndc);
       if (hit) this.onPickCell(this.nearestCell(hit));
     });
@@ -513,22 +469,19 @@ export class PlanetView {
     u.uTime.value = t;
     u.uFog.value = 0.3 + 0.7 * gold;
     (u.uSunColor.value as THREE.Color).setRGB(1, 0.96, 0.9).lerp(SUNSET, gold * 0.8);
-    this.sun.position.copy(sunW).multiplyScalar(5);
-    this.sun.intensity = 0.25 + 2.2 * Math.max(0, day * 0.9 + 0.1);
-    this.sun.color.copy(SUN_GOLD).lerp(SUN_WHITE, 1 - gold);
-    this.hemi.intensity = 0.35 + 0.45 * day;
-    setNight(1 - day);
-    for (const f of this.ticks) f(t);
 
     this.weather.update(t, dt);
     this.terrain.update(this.camera, this.viewH);
     this.life?.update(this.camera, alt, this.weather.wind, this.weatherAt);
+    this.camera.updateMatrixWorld();
+    this.cities.cull(this.camera);
     this.space.update(t, this.renderer.getPixelRatio(), this.camera);
     this.renderer.render(this.scene, this.camera);
   };
 
   dispose(): void {
     this.running = false;
+    this.cities.dispose();
     this.terrain.dispose();
     this.bake.dispose();
     this.space.dispose();
