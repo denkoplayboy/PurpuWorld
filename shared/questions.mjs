@@ -1,21 +1,21 @@
-// Банк вопросов о себе и темы. Тема решает, какая постройка-воспоминание вырастет на планете.
+// Банк вопросов о себе и темы. Темы помогают искать факты в альбоме.
 // Вопросы — смесь вариантов Claude и Gemini (docs/gemini-2026-12-12.md), отредактированы под тёплый тон
 // и короткие ответы в 1–3 слова. id не менять: они сохраняются в world.json. Строки-комментарии «//» в RAW
 // пропускаются и номер не занимают.
 
 export const THEMES = {
-  food: { label: 'еда', emoji: '🍜', building: 'кафешка' },
-  childhood: { label: 'детство', emoji: '🧸', building: 'домик детства' },
-  dreams: { label: 'мечты', emoji: '🎈', building: 'воздушный шар' },
-  music: { label: 'музыка', emoji: '🎵', building: 'патефон' },
-  travel: { label: 'путешествия', emoji: '🧭', building: 'указатель дорог' },
-  nature: { label: 'природа', emoji: '🌳', building: 'дерево' },
-  habits: { label: 'привычки', emoji: '☕', building: 'мельница' },
-  movies: { label: 'кино', emoji: '🎬', building: 'кинотеатр' },
-  fears: { label: 'страхи', emoji: '🕯', building: 'маяк' },
-  favorite: { label: 'любимое', emoji: '💎', building: 'кристалл' },
-  work: { label: 'работа', emoji: '⚙️', building: 'шестерёнка' },
-  misc: { label: 'разное', emoji: '🪐', building: 'парящий камень' },
+  food: { label: 'еда', emoji: '🍜' },
+  childhood: { label: 'детство', emoji: '🧸' },
+  dreams: { label: 'мечты', emoji: '🎈' },
+  music: { label: 'музыка', emoji: '🎵' },
+  travel: { label: 'путешествия', emoji: '🧭' },
+  nature: { label: 'природа', emoji: '🌳' },
+  habits: { label: 'привычки', emoji: '☕' },
+  movies: { label: 'кино', emoji: '🎬' },
+  fears: { label: 'страхи', emoji: '🕯' },
+  favorite: { label: 'любимое', emoji: '💎' },
+  work: { label: 'работа', emoji: '⚙️' },
+  misc: { label: 'разное', emoji: '🪐' },
 };
 
 const RAW = `

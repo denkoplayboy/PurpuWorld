@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import { createHash, createHmac } from 'node:crypto';
 import { IQ_ROUNDS } from '../shared/iq.mjs';
 import { createServer } from 'node:http';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, existsSync } from 'node:fs';
+import { mkdirSync, rmdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -441,6 +441,29 @@ test('сердечки: повреждённый файл откладывает
     assert.equal((await (await fetch(`http://127.0.0.1:${PORT + 3000}/api/hearts`)).json()).hearts, 77);
     await stop(p);
     assert.equal(readFileSync(file, 'utf8'), '{ "hearts": 77 }');
+  } finally {
+    await stop(p);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('после временной ошибки запись повторяется без второго нажатия', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'purpu-retry-'));
+  const tmp = join(dir, 'hearts.json.tmp');
+  const file = join(dir, 'hearts.json');
+  mkdirSync(tmp); // временно блокируем создание файла
+  const port = PORT + 4000;
+  const p = await startServer(dir, port);
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/hearts`, {
+      method: 'POST', body: JSON.stringify({ count: 3, initData: initData(111) }),
+    });
+    assert.equal(res.status, 200);
+    await new Promise((r) => setTimeout(r, 850));
+    assert.equal(existsSync(file), false);
+    rmdirSync(tmp);
+    for (let i = 0; i < 50 && !existsSync(file); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).hearts, 3);
   } finally {
     await stop(p);
     rmSync(dir, { recursive: true, force: true });

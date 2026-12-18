@@ -4,3 +4,9 @@ dist
 .env.*
 *.local
 data
+
+# Fly.io data, temporary files and recovery copies
+**/database/
+**/test-data/
+**/hearts.json*
+**/world.json*

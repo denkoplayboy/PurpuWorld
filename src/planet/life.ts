@@ -166,12 +166,16 @@ void main() {
 }
 `;
 
-const PROP_FRAG = /* glsl */ `
+export const propFragment = (detail = '', alpha = '1.0') => /* glsl */ `
 precision highp float;
 uniform vec3 uSun;
 uniform vec3 uSunColor;
 uniform float uDay;
 uniform vec3 uEmitColor;
+#ifdef CITY_DETAIL
+varying vec3 vLocal;
+varying float vSurface;
+#endif
 varying vec3 vColor;
 varying vec3 vN;
 varying vec3 vWorld;
@@ -187,9 +191,10 @@ void main() {
   vec3 amb = mix(${c3('#1c1a3a')}, ${c3('#6f7aae')}, uDay) * (0.22 + 0.5 * uDay); // как у земли
   vec3 col = vColor * (uSunColor * 3.1 * lit * ndl / 3.14159 + amb * (0.7 + 0.3 * dot(N, p)));
   float night = 1.0 - smoothstep(-0.12, 0.08, sunUp);
+  ${detail}
   col += vEmit * uEmitColor * (0.15 + 1.6 * night);
   col = col * vAir.a + vAir.rgb;
-  gl_FragColor = vec4(col, 1.0);
+  gl_FragColor = vec4(col, ${alpha});
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }
@@ -205,7 +210,7 @@ interface PartOpts {
   hip?: number;
 }
 /** Часть модели: цвет и флаги во всех вершинах; у всех частей одинаковый набор атрибутов — их можно склеить. */
-function part(g: THREE.BufferGeometry, hex: string, o: PartOpts = {}): THREE.BufferGeometry {
+export function part(g: THREE.BufferGeometry, hex: string, o: PartOpts = {}): THREE.BufferGeometry {
   g.deleteAttribute('uv');
   const n = g.getAttribute('position').count;
   if (!g.index) g.setIndex(Array.from({ length: n }, (_, i) => i));
@@ -480,7 +485,7 @@ export class Life {
     const mat = (vertexShader: string, extra: Record<string, THREE.IUniform> = {}) =>
       new THREE.ShaderMaterial({
         vertexShader,
-        fragmentShader: PROP_FRAG,
+        fragmentShader: propFragment(),
         uniforms: { ...uniforms, uWind: this.wind, uEmitColor: { value: new THREE.Color(0) }, ...extra },
         defines,
       });

@@ -348,3 +348,26 @@ test('вопрос, ответ на который уже в альбоме, т�
     captureNeutral(world, 'denko', 5, { question: { bankId: 'q1' }, answer: 'хумус' }, t);
   }
 });
+
+test('город переживает потерю сектора, повторный захват и загрузку старого мира', () => {
+  const w = createWorld();
+  const fact = { question: { custom: 'Любимый цвет?', theme: 'favorite' }, answer: 'Синий' };
+  captureNeutral(w, 'pupu', 0, fact, T0);
+  const s = w.sectors[0];
+  assert.equal(s.cityLevel, 1);
+  assert.equal(code(() => guess(w, 'denko', 0, '!!!', T0 + LOCK_MS)), 'empty_guess');
+  assert.equal(s.attempts.denko, undefined);
+  guess(w, 'denko', 0, 'Красный', T0 + LOCK_MS);
+  assert.equal(s.cityLevel, 1);
+  guess(w, 'denko', 0, 'Синий', T0 + LOCK_MS);
+  expireAwaiting(w, T0 + 2 * LOCK_MS);
+  assert.equal(s.cityLevel, 2);
+  assert.deepEqual(viewFor(w, null, T0).sectors[0].memories, []);
+  assert.equal(s.owner, null);
+  const old = structuredClone(w);
+  delete old.sectors[0].cityLevel;
+  assert.equal(reviveWorld(old).sectors[0].cityLevel, 2);
+  captureNeutral(w, 'pupu', 0, fact, T0 + 2 * LOCK_MS);
+  assert.equal(viewFor(reviveWorld(w), null, T0).sectors[0].cityLevel, 3);
+  assert.equal(s.memories.length, 1);
+});

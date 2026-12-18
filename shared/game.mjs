@@ -81,6 +81,7 @@ function emptySector(id) {
     lockedUntil: 0,
     attempts: {}, // { [угадывающий]: { n, wrong[], blockedUntil } }
     missed: [], // все неудачные догадки по нынешнему факту, за все заходы (попадут в воспоминание)
+    cityLevel: 0,
     memories: [],
   };
 }
@@ -127,7 +128,13 @@ export function editDistance(a, b) {
 export function matchVariant(guess, variants) {
   const g = normalize(guess);
   if (!g) return null;
-  return variants.find((v) => v === g) ?? variants.find((v) => sameForms(v, g)) ?? variants.find((v) => Math.min([...v].length, [...g].length) >= 5 && editDistance(v, g) <= 1) ?? null;
+  const length = [...g].length;
+  const match = variants.find((v) => v === g) ?? variants.find((v) => sameForms(v, g));
+  if (match || length < 5) return match ?? null;
+  return variants.find((v) => {
+    const size = [...v].length;
+    return size >= 5 && Math.abs(size - length) <= 1 && editDistance(v, g) <= 1;
+  }) ?? null;
 }
 
 export const matches = (guess, variants) => matchVariant(guess, variants) !== null;
@@ -202,6 +209,7 @@ export function captureNeutral(world, player, sectorId, { question, answer }, no
   }
   const parsed = parseAnswer(answer);
   const q = resolveQuestion(world, question, player);
+  s.cityLevel += 1;
   s.owner = player;
   s.q = q;
   s.answers = { [player]: parsed };
@@ -226,6 +234,8 @@ export function guess(world, player, sectorId, text, now) {
   if (!g) throw new GameError('empty_guess', 'Напиши догадку');
   if (g.length > MAX_ANSWER) throw new GameError('long_guess', 'Слишком длинная догадка');
 
+  const n = normalize(g);
+  if (!n) throw new GameError('empty_guess', 'В догадке нужны буквы или цифры');
   let att = s.attempts[player];
   if (att && att.blockedUntil > now) throw new GameError('blocked', 'Попытки кончились, сектор откроется позже');
   if (!att || att.blockedUntil) att = s.attempts[player] = { n: 0, wrong: [], blockedUntil: 0 };
@@ -234,8 +244,10 @@ export function guess(world, player, sectorId, text, now) {
   if (hit === null) {
     // Та же неверная догадка (или её форма) ничего нового не проверяет — попытку не тратим. Это же спасает,
     // когда связь оборвалась после хода и человек отправил догадку ещё раз.
-    const n = normalize(g);
-    if ([...(s.missed ?? []), ...att.wrong].some((w) => normalize(w) === n || sameForms(normalize(w), n))) {
+    if ((s.missed ?? att.wrong).some((w) => {
+      const previous = normalize(w);
+      return previous === n || sameForms(previous, n);
+    })) {
       throw new GameError('already_tried', 'Это уже пробовали — не то. Попытка не потрачена');
     }
     att.n += 1;
@@ -273,6 +285,7 @@ export function guess(world, player, sectorId, text, now) {
   // Если угадавший уже отвечал на этот вопрос — нужен новый вопрос, иначе он отвечает на этот же.
   const told = s.q.bankId !== null && toldBankIds(world, player).has(s.q.bankId);
   const need = s.answers[player] || told ? 'new' : 'same';
+  s.cityLevel += 1;
   s.owner = player;
   s.awaiting = need;
   s.lockedUntil = now + LOCK_MS;
@@ -282,7 +295,7 @@ export function guess(world, player, sectorId, text, now) {
     s.answers = {};
   }
   const verb = player === 'pupu' ? 'угадала' : 'угадал';
-  addNews(world, now, `${NAMES[player]} ${verb} факт ${about(owner)} и отвоевал${player === 'pupu' ? 'а' : ''} сектор ${num(s)} — там выросло воспоминание (${THEMES[memory.theme].building})`, s.id);
+  addNews(world, now, `${NAMES[player]} ${verb} факт ${about(owner)} и отвоевал${player === 'pupu' ? 'а' : ''} сектор ${num(s)} — город вырос до уровня ${s.cityLevel}`, s.id);
   return { correct: true, memory, need };
 }
 
@@ -802,8 +815,8 @@ export function viewFor(world, viewer, now) {
     players[p] = { color, style, neutralLeft: NEUTRAL_LIMIT - neutralCaptures };
   }
   const sectors = world.sectors.map((s) => {
-    const base = { id: s.id, owner: s.owner, lockedUntil: s.lockedUntil };
-    if (!isPlayer) return { ...base, memories: s.memories.map((m) => ({ id: m.id, theme: m.theme })) };
+    const base = { id: s.id, cityLevel: s.cityLevel, owner: s.owner, lockedUntil: s.lockedUntil };
+    if (!isPlayer) return { ...base, memories: [] };
     const mine = s.attempts[viewer];
     const theirs = s.attempts[other(viewer)];
     return {
@@ -870,6 +883,10 @@ export function reviveWorld(data) {
   for (const s of data.sectors) {
     if (!s || !Number.isInteger(s.id) || !w.sectors[s.id]) continue;
     const sector = (w.sectors[s.id] = { ...emptySector(s.id), ...s });
+    if (!Array.isArray(sector.memories)) sector.memories = [];
+    // До появления счётчика известны только основание города и успешные угадывания.
+    const minimum = sector.owner || sector.memories.length ? 1 + sector.memories.length : 0;
+    sector.cityLevel = Number.isSafeInteger(s.cityLevel) ? Math.max(minimum, s.cityLevel) : minimum;
     // В мирах до списка промахов он собирается из попыток, сохранённых в секторе.
     // В старых воспоминаниях нет номера вопроса банка — узнаём его по тексту.
     for (const m of sector.memories) if (m && m.bankId === undefined) m.bankId = BANK.find((q) => q.text === m.question)?.id ?? null;

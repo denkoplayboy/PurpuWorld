@@ -617,36 +617,74 @@ p {
   gap: 8px;
 }
 
-.album__item {
-  width: 100%;
+#panel-album {
+  background: linear-gradient(150deg, rgba(38,31,71,.97), rgba(13,13,34,.96));
+  display: flex;
+  flex-direction: column;
+}
+#album-count {
+  font-size: 14px;
+  color: var(--accent);
+  margin-left: 5px;
+}
+.album-tools {
   display: grid;
-  grid-template-columns: 44px 1fr;
-  gap: 10px;
-  align-items: center;
-  text-align: left;
-  border: 0;
-  padding: 12px;
+  grid-template-columns: minmax(0, 1fr) 32%;
+  gap: 6px;
+  margin: 6px 0 12px;
+}
+.album-tools > * {
+  min-width: 0;
+  border: 1px solid #ffffff26;
+  background: #0d0c225e;
+  border-radius: 13px;
+  color: var(--ink);
+  padding: 11px 8px;
+  font: inherit;
+  font-size: 14px;
+  color-scheme: dark;
+}
+.album-tools input::placeholder { color: var(--muted); }
+#album { overflow-y: auto; overscroll-behavior: contain; align-content: start; }
+.fact {
+  --tint: #ffb3dc;
   border-radius: 18px;
-  background: var(--card);
+  border: 1px solid #ffffff15;
+  padding: 14px;
+  background: linear-gradient(120deg, #fda4d518, #ffffff08);
+  overflow-wrap: anywhere;
 }
-
-.album__item > span:last-child {
-  display: grid;
-  gap: 2px;
+.fact--denko {
+  --tint: #8ee3ed;
+  background: linear-gradient(120deg, #68daff17, #ffffff08);
 }
-
-.album__icon {
-  font-size: 30px;
-  text-align: center;
-}
-
-.album__q {
-  font-size: 13px;
+.fact summary { display: grid; gap: 6px; cursor: pointer; list-style: none; }
+.fact summary::-webkit-details-marker { display: none; }
+.fact-meta, .fact-foot, .city-info {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
   color: var(--muted);
 }
-
-.album__a {
-  font-size: 17px;
+.fact-meta span { color: var(--tint); font-weight: 600; }
+.fact-foot { margin-top: 5px; }
+.fact-foot span { color: var(--tint); }
+.fact-foot span::after { content: '  ⌄'; }
+.fact[open] .fact-foot span { font-size: 0; }
+.fact[open] .fact-foot span::after { content: 'Свернуть  ⌃'; font-size: 12px; }
+.fact .ghost { width: 100%; margin-top: 10px; }
+.album__q { font-size: 15px; line-height: 1.35; }
+.album__a { font-size: 20px; color: var(--tint); }
+.city-info { margin: 10px 0 14px; flex-wrap: wrap; }
+.city-info strong { color: var(--ink); font-size: 15px; }
+.city-info span { display: flex; gap: 3px; }
+.city-info i { width: 12px; height: 6px; background: #ffffff24; border-radius: 3px; }
+.city-info .lit { background: #ffcd88; }
+@media (max-width: 375px) {
+  .album-tools { grid-template-columns: 1fr; }
+  .album-tools > * { padding: 8px; }
 }
 
 .empty {

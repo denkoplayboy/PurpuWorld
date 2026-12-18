@@ -101,6 +101,7 @@ export interface TestsView {
 }
 
 export interface SectorView {
+  cityLevel: number;
   id: number;
   owner: Player | null;
   lockedUntil: number;

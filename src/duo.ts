@@ -180,8 +180,6 @@ export class DuoFX {
   private spawn = { heart: 0, mote: 0, glint: 0 };
   private cx = 0;
   private cy = 0;
-  private w = 0;
-  private h = 0;
   private dpr = 1;
   private colors: string[] = ['#a855f7', '#39ff88', '#ff7ac8', '#ffd6f2'];
   private sp: Sprites;
@@ -251,8 +249,6 @@ export class DuoFX {
     const a = this.o.anchor.getBoundingClientRect();
     if (!box.width || !host.width) return;
     this.dpr = Math.min(2, window.devicePixelRatio || 1);
-    this.w = box.width;
-    this.h = box.height;
     for (const c of [this.o.back, this.o.front]) {
       const W = Math.round(box.width * this.dpr);
       const H = Math.round(box.height * this.dpr);

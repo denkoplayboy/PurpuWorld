@@ -59,6 +59,7 @@ const NUDGE_COOLDOWN_MS = Number(process.env.NUDGE_COOLDOWN_MS ?? 60_000);
  */
 function jsonFile(file, snapshot, delay) {
   let timer = null;
+  let retryMs = 1000;
   let dirty = false;
   let readOnly = false;
   let writing = Promise.resolve(); // две записи в один .tmp не должны перемешаться
@@ -75,6 +76,7 @@ function jsonFile(file, snapshot, delay) {
       await fh.close();
     }
     await rename(tmp, file);
+    retryMs = 1000;
   }
 
   function flush() {
@@ -82,6 +84,9 @@ function jsonFile(file, snapshot, delay) {
     timer = null;
     writing = writing.then(write).catch((e) => {
       dirty = true;
+      // При временной ошибке диска повторяем запись, даже если новых ходов нет.
+      timer ??= setTimeout(flush, retryMs).unref();
+      retryMs = Math.min(30000, retryMs * 2);
       console.error(`${file}: не сохранилось`, e);
     });
     return writing;
